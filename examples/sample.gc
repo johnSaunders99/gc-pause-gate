@@ -1,0 +1,6 @@
+[0.002s][info][gc] Using G1
+[0.116s][info][gc,start] GC(0) Pause Young (Normal) (G1 Evacuation Pause)
+[0.119s][info][gc      ] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 22M->3M(64M) 3.200ms
+[0.350s][info][gc] GC(1) Concurrent Mark Cycle 26.000ms
+[0.440s][info][gc] GC(2) Pause Remark 12M->12M(64M) 0.800ms
+[0.517s][info][gc] GC(3) Pause Full (System.gc()) 20M->2M(64M) 17.400ms
