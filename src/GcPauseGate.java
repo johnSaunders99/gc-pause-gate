@@ -7,43 +7,54 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Offline CI gate for completed pauses in HotSpot unified GC logs. */
 public final class GcPauseGate {
-    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--p95-ms BUDGET] [--baseline LOG] [--json]";
+    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--p95-ms BUDGET] [--baseline LOG] [--slowest N] [--json]";
     // A [gc,start] or [gc,phases] entry is not a completed pause. Tags can be padded.
     private static final Pattern PAUSE = Pattern.compile(
-        "^(?:\\[[^\\]]+\\])*\\[gc\\s*\\](?:\\[[^\\]]+\\])*\\s+GC\\(\\d+\\)\\s+Pause\\s+(.+)$");
+        "^(?:\\[[^\\]]+\\])*\\[gc\\s*\\](?:\\[[^\\]]+\\])*\\s+GC\\((\\d+)\\)\\s+Pause\\s+(.+)$");
     private static final Pattern END = Pattern.compile("\\s(\\d+(?:\\.\\d+)?)ms\\s*$");
 
-    static List<BigDecimal> readPauses(BufferedReader reader) throws IOException {
-        List<BigDecimal> samples = new ArrayList<>();
+    static final class Pause {
+        final String gcId;
+        final int line;
+        final BigDecimal duration;
+        Pause(String gcId, int line, BigDecimal duration) {
+            this.gcId = gcId;
+            this.line = line;
+            this.duration = duration;
+        }
+    }
+
+    static List<Pause> readPauses(BufferedReader reader) throws IOException {
+        List<Pause> samples = new ArrayList<>();
         int line = 0;
         for (String text; (text = reader.readLine()) != null;) {
             line++;
             Matcher pause = PAUSE.matcher(text);
             if (!pause.matches()) continue;
-            Matcher end = END.matcher(pause.group(1));
+            Matcher end = END.matcher(pause.group(2));
             if (!end.find()) throw new IllegalArgumentException("line " + line
                     + ": GC pause summary has no final duration in ms; check the input or log format");
-            samples.add(new BigDecimal(end.group(1)));
+            samples.add(new Pause(pause.group(1), line, new BigDecimal(end.group(1))));
         }
         if (samples.isEmpty()) throw new IllegalArgumentException(
                 "no completed GC pauses found; expected unified logs with the [gc] tag");
-        Collections.sort(samples);
+        samples.sort(Comparator.comparing((Pause p) -> p.duration).thenComparingInt(p -> p.line));
         return samples;
     }
 
-    static BigDecimal rank(List<BigDecimal> sorted, int percentile) {
+    static BigDecimal rank(List<Pause> sorted, int percentile) {
         int index = (int) ((percentile * (long) sorted.size() + 99) / 100) - 1;
-        return sorted.get(index);
+        return sorted.get(index).duration;
     }
 
-    private static List<BigDecimal> readFile(String file) throws IOException {
+    private static List<Pause> readFile(String file) throws IOException {
         try (BufferedReader reader = Files.newBufferedReader(Path.of(file), StandardCharsets.UTF_8)) {
             return readPauses(reader);
         }
@@ -57,9 +68,16 @@ public final class GcPauseGate {
             String baselineFile = null;
             BigDecimal budget = null;
             boolean json = false;
+            Integer slowestCount = null;
             for (int i = 0; i < args.length; i++) {
                 String a = args[i];
                 if (a.equals("--json") && !json) json = true;
+                else if (a.equals("--slowest") && slowestCount == null && i + 1 < args.length) {
+                    String n = args[++i];
+                    if (!n.matches("[0-9]+")) throw new IllegalArgumentException("--slowest expects a positive integer");
+                    slowestCount = Integer.valueOf(n);
+                    if (slowestCount < 1) throw new IllegalArgumentException("--slowest expects a positive integer");
+                }
                 else if (a.equals("--baseline") && baselineFile == null && i + 1 < args.length) {
                     baselineFile = args[++i];
                     if (baselineFile.startsWith("-")) throw new IllegalArgumentException(
@@ -77,9 +95,15 @@ public final class GcPauseGate {
             try (BufferedReader input = file.equals("-")
                     ? new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))
                     : Files.newBufferedReader(Path.of(file), StandardCharsets.UTF_8)) {
-                List<BigDecimal> s = readPauses(input);
-                List<BigDecimal> baseline = baselineFile == null ? null : readFile(baselineFile);
-                BigDecimal p50 = rank(s, 50), p95 = rank(s, 95), max = s.get(s.size() - 1);
+                List<Pause> s = readPauses(input);
+                List<Pause> baseline = baselineFile == null ? null : readFile(baselineFile);
+                BigDecimal p50 = rank(s, 50), p95 = rank(s, 95), max = s.get(s.size() - 1).duration;
+                List<Pause> slowest = new ArrayList<>();
+                if (slowestCount != null) {
+                    slowest.addAll(s);
+                    slowest.sort(Comparator.comparing((Pause p) -> p.duration).reversed().thenComparingInt(p -> p.line));
+                    slowest = slowest.subList(0, Math.min(slowestCount, slowest.size()));
+                }
                 BigDecimal baselineP95 = baseline == null ? null : rank(baseline, 95);
                 BigDecimal delta = baseline == null ? null : p95.subtract(baselineP95);
                 boolean fail = budget != null && p95.compareTo(budget) > 0;
@@ -90,6 +114,15 @@ public final class GcPauseGate {
                     if (baseline != null) out.printf(
                             ",\"baseline\":{\"pauses\":%d,\"p95_ms\":%s,\"delta_p95_ms\":%s}",
                             baseline.size(), baselineP95, delta);
+                    if (slowestCount != null) {
+                        out.print(",\"slowest\":[");
+                        for (int i = 0; i < slowest.size(); i++) {
+                            Pause p = slowest.get(i);
+                            out.printf("%s{\"gc_id\":\"%s\",\"line\":%d,\"duration_ms\":%s}",
+                                    i == 0 ? "" : ",", p.gcId, p.line, p.duration);
+                        }
+                        out.print("]");
+                    }
                     out.println("}");
                 } else {
                     out.printf("%d pauses | p50 %s ms | p95 %s ms | max %s ms | %s%s",
@@ -97,6 +130,7 @@ public final class GcPauseGate {
                     if (baseline != null) out.printf(" | baseline %d pauses, p95 %s ms | delta p95 %s ms",
                             baseline.size(), baselineP95, delta);
                     out.println();
+                    for (Pause p : slowest) out.printf("slowest | GC(%s) | line %d | %s ms%n", p.gcId, p.line, p.duration);
                 }
                 return fail ? 1 : 0;
             }

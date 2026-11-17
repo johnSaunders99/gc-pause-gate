@@ -91,6 +91,42 @@ class GateCLI(unittest.TestCase):
             self.assertAlmostEqual(report["baseline"]["delta_p95_ms"],
                                    report["p95_ms"] - report["baseline"]["p95_ms"])
 
+    def test_slowest_keeps_source_location_and_budget(self):
+        r = self.run_gate("examples/sample.gc", "--slowest", "2", "--p95-ms", "10", "--json")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        report = json.loads(r.stdout)
+        self.assertEqual(report["slowest"], [dict(gc_id="3", line=6, duration_ms=17.4),
+                                            dict(gc_id="0", line=3, duration_ms=3.2)])
+        self.assertEqual(report["p95_ms"], 17.4)
+
+    def test_slowest_ties_keep_line_order_and_clamp_to_sample_count(self):
+        log = "\n".join(["ignored", "[info][gc,start] GC(9) Pause Young",
+                         "[info][gc] GC(9) Pause Remark 5.00ms",
+                         "[info][gc] GC(2) Pause Remark 5.0ms"])
+        r = self.run_gate("-", "--slowest", "10", "--json", data=log)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([(x["gc_id"], x["line"]) for x in json.loads(r.stdout)["slowest"]],
+                         [("9", 3), ("2", 4)])
+        text = self.run_gate("-", "--slowest", "1", data=log)
+        self.assertIn("slowest | GC(9) | line 3 | 5.00 ms", text.stdout)
+
+    def test_invalid_slowest_count(self):
+        for value in ("0", "-1", "1.5", "2147483648"):
+            with self.subTest(value=value):
+                self.assertEqual(self.run_gate("examples/sample.gc", "--slowest", value).returncode, 2)
+
+    def test_real_hotspot_slowest_line_matches_original_log(self):
+        with tempfile.TemporaryDirectory() as run:
+            subprocess.run(["java", "-Xmx64m", "-XX:+UseG1GC", "-Xlog:gc*:file=probe.gc",
+                            "-cp", self.build.name, "ForcePause"], cwd=run, check=True)
+            file = Path(run) / "probe.gc"
+            result = self.run_gate(str(file), "--slowest", "1", "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            top = json.loads(result.stdout)["slowest"][0]
+            line = file.read_text(encoding="utf-8").splitlines()[top["line"] - 1]
+            self.assertIn(f'GC({top["gc_id"]}) Pause', line)
+            self.assertEqual(float(line.rsplit(" ", 1)[1].removesuffix("ms")), top["duration_ms"])
+
 
 if __name__ == "__main__":
     unittest.main()
