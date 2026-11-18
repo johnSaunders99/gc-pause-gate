@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 
 /** Offline CI gate for completed pauses in HotSpot unified GC logs. */
 public final class GcPauseGate {
-    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--p95-ms BUDGET] [--baseline LOG] [--slowest N] [--json]";
+    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--p95-ms BUDGET] [--baseline LOG] [--slowest N] [--min-pauses N] [--json]";
     // A [gc,start] or [gc,phases] entry is not a completed pause. Tags can be padded.
     private static final Pattern PAUSE = Pattern.compile(
         "^(?:\\[[^\\]]+\\])*\\[gc\\s*\\](?:\\[[^\\]]+\\])*\\s+GC\\((\\d+)\\)\\s+Pause\\s+(.+)$");
@@ -69,9 +69,16 @@ public final class GcPauseGate {
             BigDecimal budget = null;
             boolean json = false;
             Integer slowestCount = null;
+            Integer minimumPauses = null;
             for (int i = 0; i < args.length; i++) {
                 String a = args[i];
                 if (a.equals("--json") && !json) json = true;
+                else if (a.equals("--min-pauses") && minimumPauses == null && i + 1 < args.length) {
+                    String n = args[++i];
+                    if (!n.matches("[0-9]+")) throw new IllegalArgumentException("--min-pauses expects a positive integer");
+                    minimumPauses = Integer.valueOf(n);
+                    if (minimumPauses < 1) throw new IllegalArgumentException("--min-pauses expects a positive integer");
+                }
                 else if (a.equals("--slowest") && slowestCount == null && i + 1 < args.length) {
                     String n = args[++i];
                     if (!n.matches("[0-9]+")) throw new IllegalArgumentException("--slowest expects a positive integer");
@@ -96,6 +103,9 @@ public final class GcPauseGate {
                     ? new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))
                     : Files.newBufferedReader(Path.of(file), StandardCharsets.UTF_8)) {
                 List<Pause> s = readPauses(input);
+                if (minimumPauses != null && s.size() < minimumPauses)
+                    throw new IllegalArgumentException("insufficient completed pauses: observed " + s.size()
+                            + ", required " + minimumPauses + "; collect more representative data before gating p95");
                 List<Pause> baseline = baselineFile == null ? null : readFile(baselineFile);
                 BigDecimal p50 = rank(s, 50), p95 = rank(s, 95), max = s.get(s.size() - 1).duration;
                 List<Pause> slowest = new ArrayList<>();

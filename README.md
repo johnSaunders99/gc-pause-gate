@@ -49,5 +49,16 @@ java src/GcPauseGate.java examples/sample.gc --slowest 2 --p95-ms 10 --json
 
 未指定時輸出保持原狀，指定後也不改變分位數或預算退出碼。以同時長／忽略行的合成日誌驗證穩定排序，並用真正 G1 JVM 日誌逐行核對 GC 編號與時長。README 前面的真實 JVM 範例最後一個命令亦可加上 `--slowest 1`。
 
-## 接下來
+## 不讓過少的停頓樣本通過 CI
+
+```sh
+java src/GcPauseGate.java examples/sample.gc --p95-ms 20 --min-pauses 20 --json
+java src/GcPauseGate.java examples/baseline.gc --p95-ms 19 --min-pauses 20 --json
+```
+
+第一個範例雖然 p95 低於預算，但只有 3 筆，會退出 2 並在 stderr 顯示 observed 3, required 20，不輸出通過報告；第二個有 20 筆、p95 剛好 19 ms，退出 0。這次先補樣本數閘門，是因為最小 JVM 範例只有一次停頓，預算通過容易被誤當成足夠的壓測證據。`--min-pauses N` 接受正整數，僅限制本次樣本；基準仍提供比較資訊。未指定時保留原本至少一筆的規則。
+
+用已知分布驗證不足、剛好達標與預算失敗，並以真正 G1 JVM 的單筆停頓確認指定 2 筆時會退出 2。門檻是使用者選定的採樣要求，不是 p95 的統計信賴保證；請依工作負載設門檻。
+
+## 下一個可驗證的改進
 1. 以真實 JVM 產生的輪替日誌驗證多檔讀取，不重複計算邊界事件。

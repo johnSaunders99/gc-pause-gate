@@ -127,6 +127,37 @@ class GateCLI(unittest.TestCase):
             self.assertIn(f'GC({top["gc_id"]}) Pause', line)
             self.assertEqual(float(line.rsplit(" ", 1)[1].removesuffix("ms")), top["duration_ms"])
 
+    def test_minimum_sample_gate_rejects_optimistic_small_run(self):
+        r = self.run_gate("examples/sample.gc", "--p95-ms", "20", "--min-pauses", "20", "--json")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("observed 3, required 20", r.stderr)
+
+    def test_minimum_sample_equality_and_budget_still_apply(self):
+        for budget, expected in (("19", 0), ("18", 1)):
+            with self.subTest(budget=budget):
+                r = self.run_gate("examples/baseline.gc", "--min-pauses", "20", "--p95-ms", budget, "--json")
+                self.assertEqual(r.returncode, expected, r.stderr)
+                self.assertEqual(json.loads(r.stdout)["p95_ms"], 19)
+
+    def test_minimum_only_applies_to_current_run(self):
+        r = self.run_gate("examples/baseline.gc", "--baseline", "examples/sample.gc", "--min-pauses", "20", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["baseline"]["pauses"], 3)
+
+    def test_invalid_minimum(self):
+        for value in ("0", "-1", "1.5", "2147483648", "--json"):
+            with self.subTest(value=value):
+                self.assertEqual(self.run_gate("examples/sample.gc", "--min-pauses", value).returncode, 2)
+
+    def test_real_jvm_single_pause_is_insufficient_when_two_required(self):
+        with tempfile.TemporaryDirectory() as run:
+            subprocess.run(["java", "-Xmx64m", "-XX:+UseG1GC", "-Xlog:gc*:file=probe.gc",
+                            "-cp", self.build.name, "ForcePause"], cwd=run, check=True)
+            result = self.run_gate(str(Path(run) / "probe.gc"), "--p95-ms", "1000", "--min-pauses", "2", "--json")
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("observed 1, required 2", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
