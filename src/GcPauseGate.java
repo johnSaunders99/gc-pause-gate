@@ -9,12 +9,14 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Offline CI gate for completed pauses in HotSpot unified GC logs. */
 public final class GcPauseGate {
-    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--p95-ms BUDGET] [--baseline LOG] [--slowest N] [--min-pauses N] [--json]";
+    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--append LOG]... [--p95-ms BUDGET] [--baseline LOG] [--slowest N] [--min-pauses N] [--json]";
     // A [gc,start] or [gc,phases] entry is not a completed pause. Tags can be padded.
     private static final Pattern PAUSE = Pattern.compile(
         "^(?:\\[[^\\]]+\\])*\\[gc\\s*\\](?:\\[[^\\]]+\\])*\\s+GC\\((\\d+)\\)\\s+Pause\\s+(.+)$");
@@ -24,14 +26,23 @@ public final class GcPauseGate {
         final String gcId;
         final int line;
         final BigDecimal duration;
-        Pause(String gcId, int line, BigDecimal duration) {
+        final String text, source;
+        final int fileOrder;
+        Pause(String gcId, int line, BigDecimal duration, String text, String source, int fileOrder) {
             this.gcId = gcId;
             this.line = line;
             this.duration = duration;
+            this.text = text;
+            this.source = source;
+            this.fileOrder = fileOrder;
         }
     }
 
     static List<Pause> readPauses(BufferedReader reader) throws IOException {
+        return readPauses(reader, false);
+    }
+
+    private static List<Pause> readPauses(BufferedReader reader, boolean allowEmpty) throws IOException {
         List<Pause> samples = new ArrayList<>();
         int line = 0;
         for (String text; (text = reader.readLine()) != null;) {
@@ -41,9 +52,9 @@ public final class GcPauseGate {
             Matcher end = END.matcher(pause.group(2));
             if (!end.find()) throw new IllegalArgumentException("line " + line
                     + ": GC pause summary has no final duration in ms; check the input or log format");
-            samples.add(new Pause(pause.group(1), line, new BigDecimal(end.group(1))));
+            samples.add(new Pause(pause.group(1), line, new BigDecimal(end.group(1)), text, null, 0));
         }
-        if (samples.isEmpty()) throw new IllegalArgumentException(
+        if (!allowEmpty && samples.isEmpty()) throw new IllegalArgumentException(
                 "no completed GC pauses found; expected unified logs with the [gc] tag");
         samples.sort(Comparator.comparing((Pause p) -> p.duration).thenComparingInt(p -> p.line));
         return samples;
@@ -60,11 +71,61 @@ public final class GcPauseGate {
         }
     }
 
+    private static List<Pause> readCurrent(String file, List<String> additional) throws IOException {
+        if (additional.isEmpty()) {
+            try (BufferedReader reader = file.equals("-")
+                    ? new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))
+                    : Files.newBufferedReader(Path.of(file), StandardCharsets.UTF_8)) {
+                return readPauses(reader);
+            }
+        }
+        if (file.equals("-")) throw new IllegalArgumentException("stdin cannot be combined with --append");
+        List<String> files = new ArrayList<>();
+        files.add(file);
+        files.addAll(additional);
+        List<Pause> combined = new ArrayList<>();
+        Map<String, Integer> seen = new HashMap<>();
+        for (int i = 0; i < files.size(); i++) {
+            String source = files.get(i);
+            for (int j = 0; j < i; j++)
+                if (Files.isSameFile(Path.of(source), Path.of(files.get(j))))
+                    throw new IllegalArgumentException("same log file supplied more than once: " + source);
+            try (BufferedReader reader = Files.newBufferedReader(Path.of(source), StandardCharsets.UTF_8)) {
+                List<Pause> fragment;
+                try { fragment = readPauses(reader, true); }
+                catch (IllegalArgumentException problem) {
+                    throw new IllegalArgumentException(source + ": " + problem.getMessage(), problem);
+                }
+                for (Pause p : fragment) {
+                    Integer previous = seen.putIfAbsent(p.text, i);
+                    if (previous != null && previous != i)
+                        throw new IllegalArgumentException(source + ": line " + p.line
+                                + ": duplicate pause summary across input files; remove overlapping fragments");
+                    combined.add(new Pause(p.gcId, p.line, p.duration, p.text, source, i));
+                }
+            }
+        }
+        if (combined.isEmpty()) throw new IllegalArgumentException("no completed GC pauses found in supplied logs");
+        combined.sort(Comparator.comparing((Pause p) -> p.duration).thenComparingInt(p -> p.fileOrder).thenComparingInt(p -> p.line));
+        return combined;
+    }
+
+    private static String jsonString(String text) {
+        StringBuilder result = new StringBuilder("\"");
+        for (char c : text.toCharArray()) {
+            if (c == '\\' || c == '"') result.append('\\').append(c);
+            else if (c < 32) result.append(String.format("\\u%04x", (int) c));
+            else result.append(c);
+        }
+        return result.append('"').toString();
+    }
+
     static int run(String[] args, PrintStream out, PrintStream err) {
         if (args.length == 0) { err.println(USAGE); return 2; }
         if (args.length == 1 && args[0].equals("--help")) { out.println(USAGE); return 0; }
         try {
             String file = null;
+            List<String> additional = new ArrayList<>();
             String baselineFile = null;
             BigDecimal budget = null;
             boolean json = false;
@@ -73,6 +134,11 @@ public final class GcPauseGate {
             for (int i = 0; i < args.length; i++) {
                 String a = args[i];
                 if (a.equals("--json") && !json) json = true;
+                else if (a.equals("--append") && i + 1 < args.length) {
+                    String next = args[++i];
+                    if (next.startsWith("-")) throw new IllegalArgumentException("--append expects a log file, not stdin or another option");
+                    additional.add(next);
+                }
                 else if (a.equals("--min-pauses") && minimumPauses == null && i + 1 < args.length) {
                     String n = args[++i];
                     if (!n.matches("[0-9]+")) throw new IllegalArgumentException("--min-pauses expects a positive integer");
@@ -99,10 +165,8 @@ public final class GcPauseGate {
                 else throw new IllegalArgumentException(USAGE);
             }
             if (file == null) throw new IllegalArgumentException(USAGE);
-            try (BufferedReader input = file.equals("-")
-                    ? new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))
-                    : Files.newBufferedReader(Path.of(file), StandardCharsets.UTF_8)) {
-                List<Pause> s = readPauses(input);
+            {
+                List<Pause> s = readCurrent(file, additional);
                 if (minimumPauses != null && s.size() < minimumPauses)
                     throw new IllegalArgumentException("insufficient completed pauses: observed " + s.size()
                             + ", required " + minimumPauses + "; collect more representative data before gating p95");
@@ -111,7 +175,8 @@ public final class GcPauseGate {
                 List<Pause> slowest = new ArrayList<>();
                 if (slowestCount != null) {
                     slowest.addAll(s);
-                    slowest.sort(Comparator.comparing((Pause p) -> p.duration).reversed().thenComparingInt(p -> p.line));
+                    slowest.sort(Comparator.comparing((Pause p) -> p.duration).reversed()
+                            .thenComparingInt(p -> p.fileOrder).thenComparingInt(p -> p.line));
                     slowest = slowest.subList(0, Math.min(slowestCount, slowest.size()));
                 }
                 BigDecimal baselineP95 = baseline == null ? null : rank(baseline, 95);
@@ -121,6 +186,7 @@ public final class GcPauseGate {
                 if (json) {
                     out.printf("{\"pauses\":%d,\"p50_ms\":%s,\"p95_ms\":%s,\"max_ms\":%s,"
                             + "\"budget_p95_ms\":%s,\"status\":\"%s\"", s.size(), p50, p95, max, budget, status);
+                    if (!additional.isEmpty()) out.printf(",\"input_files\":%d", additional.size() + 1);
                     if (baseline != null) out.printf(
                             ",\"baseline\":{\"pauses\":%d,\"p95_ms\":%s,\"delta_p95_ms\":%s}",
                             baseline.size(), baselineP95, delta);
@@ -128,8 +194,10 @@ public final class GcPauseGate {
                         out.print(",\"slowest\":[");
                         for (int i = 0; i < slowest.size(); i++) {
                             Pause p = slowest.get(i);
-                            out.printf("%s{\"gc_id\":\"%s\",\"line\":%d,\"duration_ms\":%s}",
+                            out.printf("%s{\"gc_id\":\"%s\",\"line\":%d,\"duration_ms\":%s",
                                     i == 0 ? "" : ",", p.gcId, p.line, p.duration);
+                            if (p.source != null) out.print(",\"file\":" + jsonString(p.source));
+                            out.print("}");
                         }
                         out.print("]");
                     }
@@ -139,8 +207,10 @@ public final class GcPauseGate {
                             s.size(), p50, p95, max, status, budget == null ? "" : " (p95 budget " + budget + " ms)");
                     if (baseline != null) out.printf(" | baseline %d pauses, p95 %s ms | delta p95 %s ms",
                             baseline.size(), baselineP95, delta);
+                    if (!additional.isEmpty()) out.printf(" | %d input files", additional.size() + 1);
                     out.println();
-                    for (Pause p : slowest) out.printf("slowest | GC(%s) | line %d | %s ms%n", p.gcId, p.line, p.duration);
+                    for (Pause p : slowest) out.printf("slowest | GC(%s) | line %d | %s ms%s%n", p.gcId, p.line,
+                            p.duration, p.source == null ? "" : " | file " + p.source);
                 }
                 return fail ? 1 : 0;
             }

@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -13,7 +14,8 @@ class GateCLI(unittest.TestCase):
         cls.build = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.build.cleanup)
         subprocess.run(["javac", "--release", "11", "-d", cls.build.name,
-                        str(ROOT / "src/GcPauseGate.java"), str(ROOT / "examples/ForcePause.java")],
+                        str(ROOT / "src/GcPauseGate.java"), str(ROOT / "examples/ForcePause.java"),
+                        str(ROOT / "examples/ForcePauses.java")],
                        check=True)
 
     def run_gate(self, *args, data=None):
@@ -157,6 +159,58 @@ class GateCLI(unittest.TestCase):
             result = self.run_gate(str(Path(run) / "probe.gc"), "--p95-ms", "1000", "--min-pauses", "2", "--json")
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn("observed 1, required 2", result.stderr)
+
+    def test_append_combines_fragments_and_keeps_source_location(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "first.gc", Path(tmp) / "second.gc"
+            a.write_text("[info][gc] GC(0) Pause Remark 1.0ms\n", encoding="utf-8")
+            b.write_text("ignored\n[info][gc] GC(1) Pause Remark 4.0ms\n", encoding="utf-8")
+            result = self.run_gate(str(a), "--append", str(b), "--slowest", "1", "--min-pauses", "2", "--p95-ms", "4", "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual((report["pauses"], report["p95_ms"], report["input_files"]), (2, 4, 2))
+            self.assertEqual(report["slowest"], [dict(gc_id="1", line=2, duration_ms=4, file=str(b))])
+
+    def test_append_refuses_overlap_and_same_file_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "copy.gc"
+            copy.write_bytes((ROOT / "examples/sample.gc").read_bytes())
+            for extra in (str(copy), str(ROOT / "examples/../examples/sample.gc")):
+                with self.subTest(extra=extra):
+                    result = self.run_gate("examples/sample.gc", "--append", extra, "--json")
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, "")
+
+    def test_append_empty_fragments_and_broken_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "empty.gc"
+            empty.write_text("[info][gc,start] GC(0) Pause Young\n", encoding="utf-8")
+            self.assertEqual(self.run_gate(str(empty), "--append", "examples/sample.gc").returncode, 0)
+            other = Path(tmp) / "other.gc"
+            other.write_text("[info][gc] Using G1\n", encoding="utf-8")
+            self.assertEqual(self.run_gate(str(empty), "--append", str(other)).returncode, 2)
+            other.write_text("[info][gc] GC(4) Pause Remark truncated\n", encoding="utf-8")
+            result = self.run_gate("examples/sample.gc", "--append", str(other))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(str(other), result.stderr)
+            self.assertEqual(self.run_gate("-", "--append", str(empty), data="").returncode, 2)
+
+    def test_real_rotated_jvm_logs_match_retained_summaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["java", "-Xmx64m", "-XX:+UseG1GC",
+                            "-Xlog:gc*:file=rot.gc::filecount=32,filesize=1K", "-cp", self.build.name,
+                            "ForcePauses"], cwd=tmp, check=True)
+            files = sorted(Path(tmp).glob("rot.gc*"))
+            self.assertGreater(len(files), 1)
+            lines = [line for file in files for line in file.read_text(encoding="utf-8").splitlines()
+                     if re.search(r"\[gc\s*\]\s+GC\(\d+\) Pause .*\s[0-9.]+ms$", line)]
+            args = [str(files[0])]
+            for file in files[1:]:
+                args.extend(("--append", str(file)))
+            result = self.run_gate(*args, "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["pauses"], len(lines))
+            self.assertEqual(len(lines), 12)
 
 
 if __name__ == "__main__":

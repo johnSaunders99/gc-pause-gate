@@ -9,7 +9,7 @@ java src/GcPauseGate.java examples/sample.gc --p95-ms 10
 
 需要 JDK 11+。對自己的 Java 程式增加 JVM 參數 `-Xlog:gc*:file=run.gc`，再執行 `java src/GcPauseGate.java run.gc --p95-ms 20 --json`。以 `-` 代替檔名可讀取 stdin。沒有指定預算時，只報數字。
 
-只計算帶單一 `[gc]` 標籤的完整 `GC(n) Pause … Nms` 結束行；忽略開始、子階段和並行活動。每次停頓算一筆，以 nearest-rank 計算分位數；這是 GC 停頓，不是 API 延遲。樣本很少時，p95 可能就是最慢的一次。輸入一份未重疊的日誌；不支援 JDK 8 舊格式或移除 tags 的輸出。設計依據：[OpenJDK 的統一日誌對照範例](https://cr.openjdk.org/~brutisso/JEP-271/pre-review.00/compare.html)。
+只計算帶單一 `[gc]` 標籤的完整 `GC(n) Pause … Nms` 結束行；忽略開始、子階段和並行活動。每次停頓算一筆，以 nearest-rank 計算分位數；這是 GC 停頓，不是 API 延遲。樣本很少時，p95 可能就是最慢的一次。單檔時輸入一份未重疊的日誌，多檔輪替用法見下方；不支援 JDK 8 舊格式或移除 tags 的輸出。設計依據：[OpenJDK 的統一日誌對照範例](https://cr.openjdk.org/~brutisso/JEP-271/pre-review.00/compare.html)。
 
 **退出碼：** `0` 有可用觀測且未超預算；`1` 超預算；`2` 沒資料、無法讀取或候選行格式不完整。範例數字是合成資料。
 
@@ -60,5 +60,18 @@ java src/GcPauseGate.java examples/baseline.gc --p95-ms 19 --min-pauses 20 --jso
 
 用已知分布驗證不足、剛好達標與預算失敗，並以真正 G1 JVM 的單筆停頓確認指定 2 筆時會退出 2。門檻是使用者選定的採樣要求，不是 p95 的統計信賴保證；請依工作負載設門檻。
 
+## JVM 輪替成多份檔案時
+
+```sh
+java src/GcPauseGate.java run.gc.0 --append run.gc.1 --append run.gc --slowest 3 --json
+python examples/rotated_demo.py
+```
+
+第一個命令的檔名由使用者明確選定，不自動掃目錄或展開 glob；只合併同一 JVM 程序、同一觀測區間的原始輪替檔。第二個命令在忽略的 work/ 產生真正 G1 輪替日誌（12 次 System.gc），讀完全部保留檔案並清理暫存資料，驗證輸入管線而非服務負載。
+
+選擇多檔讀取，是為了讓停頓預算不只看目前那一份檔案。可重複指定 `--append FILE`，合併後才算分位數及最低樣本數；個別片段可沒有停頓，全部沒有則退出 2。多檔 JSON 增加 `input_files`，slowest 的每筆增加 `file`；同時長依輸入檔順序、再依行號排序。單檔、stdin 及基準原用法不變；stdin 不與 append 混用，基準仍是單一檔案。
+
+採保守邊界規則：同一實體檔重複指定、跨檔出現完全相同的完整停頓行、缺檔或截斷行都退出 2，不默默雙算或猜測去重。此檢查不辨識換過 decorators 的同一事件，也不驗證檔案是否屬於同一 JVM；請勿混合不同程序。輪替已覆寫的資料無法補回，輸入需先凍結。測試核對真正 JVM 保留日誌中的 12 個 summary，以及空片段、重疊及原始來源位置。
+
 ## 下一個可驗證的改進
-1. 以真實 JVM 產生的輪替日誌驗證多檔讀取，不重複計算邊界事件。
+1. 支援明確 opt-in 的精確重疊去重，回報略過筆數；以重複邊界與同檔重複行分別驗證。
