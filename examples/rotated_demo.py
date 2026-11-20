@@ -1,9 +1,14 @@
 """Generate real G1 rotated logs and feed all retained fragments to the gate."""
+import argparse
+import re
 import subprocess
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--copy-overlap", action="store_true", help="include a copied real pause and deduplicate it")
+options = parser.parse_args()
 work = ROOT / "work"
 work.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -14,5 +19,11 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     args = ["java", str(ROOT / "src/GcPauseGate.java"), str(files[0])]
     for file in files[1:]:
         args.extend(("--append", str(file)))
+    if options.copy_overlap:
+        pause = next(line for file in files for line in file.read_text(encoding="utf-8").splitlines()
+                     if re.search(r"\[gc\s*\]\s+GC\(\d+\) Pause .*\s[0-9.]+ms$", line))
+        copy = Path(tmp) / "overlap.gc"
+        copy.write_text(pause + "\n", encoding="utf-8")
+        args.extend(("--append", str(copy), "--dedupe-exact-overlap"))
     print(f"retained_files={len(files)}", flush=True)
     raise SystemExit(subprocess.run([*args, "--slowest", "1", "--min-pauses", "12", "--p95-ms", "1000", "--json"]).returncode)

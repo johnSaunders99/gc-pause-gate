@@ -212,6 +212,37 @@ class GateCLI(unittest.TestCase):
             self.assertEqual(json.loads(result.stdout)["pauses"], len(lines))
             self.assertEqual(len(lines), 12)
 
+    def test_exact_overlap_preserves_peak_per_file_multiplicity_and_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            x, y, z = [Path(tmp) / (letter + ".gc") for letter in "xyz"]
+            repeated = "[0.002s][info][gc] GC(0) Pause Remark 7.0ms\n"
+            x.write_text(repeated * 2, encoding="utf-8")
+            y.write_text(repeated * 3 + repeated.replace("0.002s", "0.003s"), encoding="utf-8")
+            z.write_text(repeated, encoding="utf-8")
+            args = [str(x), "--append", str(y), "--append", str(z), "--dedupe-exact-overlap"]
+            result = self.run_gate(*args, "--slowest", "4", "--min-pauses", "4", "--p95-ms", "7", "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual((report["pauses"], report["skipped_duplicate_pauses"], report["p95_ms"]), (4, 3, 7))
+            self.assertEqual([(p["file"], p["line"]) for p in report["slowest"]],
+                             [(str(x), 1), (str(x), 2), (str(y), 3), (str(y), 4)])
+            self.assertEqual(self.run_gate(*args, "--min-pauses", "5").returncode, 2)
+
+    def test_exact_overlap_requires_multiple_distinct_files(self):
+        file = "examples/sample.gc"
+        for args in ((file,), (file, "--append", file)):
+            with self.subTest(args=args):
+                result = self.run_gate(*args, "--dedupe-exact-overlap", "--json")
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+
+    def test_exact_overlap_reports_zero_when_nothing_matches(self):
+        result = self.run_gate("examples/sample.gc", "--append", "examples/baseline.gc",
+                               "--dedupe-exact-overlap", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["pauses"], report["skipped_duplicate_pauses"]), (23, 0))
+
 
 if __name__ == "__main__":
     unittest.main()
