@@ -7,7 +7,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--copy-overlap", action="store_true", help="include a copied real pause and deduplicate it")
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--copy-overlap", action="store_true", help="include a copied real pause and deduplicate it")
+mode.add_argument("--compare-baseline", action="store_true", help="compare a joined log against its original rotations")
 options = parser.parse_args()
 work = ROOT / "work"
 work.mkdir(exist_ok=True)
@@ -16,9 +18,17 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     subprocess.run(["java", "-Xmx64m", "-XX:+UseG1GC", "-Xlog:gc*:file=rot.gc::filecount=32,filesize=1K",
                     "-cp", tmp, "ForcePauses"], cwd=tmp, check=True)
     files = sorted(Path(tmp).glob("rot.gc*"))
-    args = ["java", str(ROOT / "src/GcPauseGate.java"), str(files[0])]
-    for file in files[1:]:
-        args.extend(("--append", str(file)))
+    args = ["java", str(ROOT / "src/GcPauseGate.java")]
+    if options.compare_baseline:
+        joined = Path(tmp) / "joined.gc"
+        joined.write_bytes(b"\n".join(file.read_bytes() for file in files))
+        args.extend((str(joined), "--baseline", str(files[0])))
+        for file in files[1:]:
+            args.extend(("--baseline-append", str(file)))
+    else:
+        args.append(str(files[0]))
+        for file in files[1:]:
+            args.extend(("--append", str(file)))
     if options.copy_overlap:
         pause = next(line for file in files for line in file.read_text(encoding="utf-8").splitlines()
                      if re.search(r"\[gc\s*\]\s+GC\(\d+\) Pause .*\s[0-9.]+ms$", line))

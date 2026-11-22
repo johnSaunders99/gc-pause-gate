@@ -23,7 +23,7 @@ java src/GcPauseGate.java examples/sample.gc --baseline examples/baseline.gc --p
 
 這兩份合成日誌分別有 3 和 20 次停頓，p95 為 17.400 和 19.000 ms，`baseline.delta_p95_ms` 是 **本次減基準**（-1.600 ms）。兩份日誌各自計算 nearest-rank，不混合樣本；正值表示變慢，零表示相同。這次選擇基準比較，是為了讓「低於預算、但已經退步」也能被看見。測試涵蓋樣本數不同、正負差、相同基準及真實 G1 JVM 的兩次日誌。
 
-`--baseline` 必須是可讀且有完整停頓的檔案；缺失、截斷或沒有停頓都退出 2。它只增加比較資訊，**退出碼仍由本次 p95 預算決定**；未指定此選項的輸出不變。請用相同工作負載、JVM 設定及可比較的觀測區間判讀差值。
+`--baseline` 預設讀一個檔案；輪替日誌可加上 `--baseline-append`。基準缺失、截斷或讀完沒有停頓都退出 2。資料有效時，**預算結果只由本次 p95 決定**；未指定基準的輸出不變。請用相同工作負載、JVM 設定及可比較的觀測區間判讀差值。
 
 在 PowerShell 用真正的 G1 JVM 產生兩份最小日誌：
 
@@ -69,7 +69,7 @@ python examples/rotated_demo.py
 
 第一個命令的檔名由使用者明確選定，不自動掃目錄或展開 glob；只合併同一 JVM 程序、同一觀測區間的原始輪替檔。第二個命令在忽略的 work/ 產生真正 G1 輪替日誌（12 次 System.gc），讀完全部保留檔案並清理暫存資料，驗證輸入管線而非服務負載。
 
-選擇多檔讀取，是為了讓停頓預算不只看目前那一份檔案。可重複指定 `--append FILE`，合併後才算分位數及最低樣本數；個別片段可沒有停頓，全部沒有則退出 2。多檔 JSON 增加 `input_files`，slowest 的每筆增加 `file`；同時長依輸入檔順序、再依行號排序。單檔、stdin 及基準原用法不變；stdin 不與 append 混用，基準仍是單一檔案。
+選擇多檔讀取，是為了讓停頓預算不只看目前那一份檔案。可重複指定 `--append FILE`，合併後才算分位數及最低樣本數；個別片段可沒有停頓，全部沒有則退出 2。多檔 JSON 增加 `input_files`，slowest 的每筆增加 `file`；同時長依輸入檔順序、再依行號排序。單檔、stdin 及基準原用法不變；本次資料若從 stdin 讀取，不能混用 `--append`。
 
 預設採保守邊界規則：同一實體檔重複指定、跨檔出現完全相同的完整停頓行、缺檔或截斷行都退出 2，不默默雙算或猜測去重。此檢查不辨識換過 decorators 的同一事件，也不驗證檔案是否屬於同一 JVM；請勿混合不同程序。輪替已覆寫的資料無法補回，輸入需先凍結。測試核對真正 JVM 保留日誌中的 12 個 summary，以及空片段、重疊及原始來源位置。
 
@@ -81,5 +81,14 @@ python examples/rotated_demo.py --copy-overlap
 
 開關只比對完全相同的停頓行，以任一單檔中最大的出現次數為準。例如同一行在第一檔出現 2 次、第二檔出現 3 次，最後計 3 筆而非 1 筆。優先保留先指定檔案的位置，門檻及分位數以保留筆數計算；JSON 另報 `skipped_duplicate_pauses`。同一實體檔仍不能重複指定；沒有把握是同一 JVM 時，不要啟用此選項。
 
+### 基準也有多份輪替檔
+
+```sh
+java src/GcPauseGate.java run.gc --baseline old.gc.0 --baseline-append old.gc.1 --baseline-append old.gc --json
+python examples/rotated_demo.py --compare-baseline
+```
+
+基準和本次各自統計。使用多檔基準時，JSON 在 `baseline.input_files` 回報檔數。`--baseline-append` 需同時提供 `--baseline`，可重複使用；兩者都只接受檔案。基準內有重複實體檔或重疊停頓行就退出 2；即使本次啟用了 `--dedupe-exact-overlap`，也不會替基準去重。最低筆數仍只限制本次。範例用同一次 JVM 的合併日誌對照原始輪替檔，預期筆數與 p95 一樣，差值為 0。
+
 ## 下一個可驗證的改進
-讓基準也能讀取輪替片段，以相同停頓分別從單檔與多檔載入，核對觀測筆數、p95 及基準差值。
+提供獨立的基準精確去重開關，用只在基準出現的重疊片段驗證略過筆數及差值。

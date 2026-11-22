@@ -236,6 +236,38 @@ class GateCLI(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, "")
 
+    def test_baseline_append_matches_joined_logs_and_keeps_current_independent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, joined = [Path(tmp) / (name + ".gc") for name in ("a", "b", "joined")]
+            a.write_text("[0.002s][info][gc] GC(0) Pause Remark 2.0ms\n", encoding="utf-8")
+            b.write_text("[0.003s][info][gc] GC(1) Pause Remark 5.0ms\n", encoding="utf-8")
+            joined.write_bytes(a.read_bytes() + b.read_bytes())
+            args = [str(joined), "--min-pauses", "2", "--p95-ms", "5", "--json"]
+            single = self.run_gate(*args, "--baseline", str(joined))
+            multi = self.run_gate(*args, "--baseline", str(a), "--baseline-append", str(b))
+            self.assertEqual((single.returncode, multi.returncode), (0, 0), multi.stderr)
+            one, many = json.loads(single.stdout), json.loads(multi.stdout)
+            self.assertEqual(many["baseline"].pop("input_files"), 2)
+            self.assertEqual(many, one)
+            self.assertEqual(many["baseline"]["delta_p95_ms"], 0)
+
+    def test_baseline_append_rejects_missing_baseline_or_duplicate_baseline_content(self):
+        file = "examples/sample.gc"
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "copy.gc"
+            copy.write_bytes((ROOT / file).read_bytes())
+            cases = [("--baseline-append", file), ("--baseline", file, "--baseline-append", "-"),
+                     ("--baseline", file, "--baseline-append", "missing.gc"),
+                     ("--baseline", file, "--baseline-append", file),
+                     ("--baseline", file, "--baseline-append", str(copy))]
+            for args in cases:
+                # Current-run deduplication does not waive baseline checks.
+                with self.subTest(args=args):
+                    result = self.run_gate(file, "--append", str(copy), "--dedupe-exact-overlap", *args, "--json")
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, "")
+            self.assertIn("duplicate pause summary", result.stderr)
+
     def test_exact_overlap_reports_zero_when_nothing_matches(self):
         result = self.run_gate("examples/sample.gc", "--append", "examples/baseline.gc",
                                "--dedupe-exact-overlap", "--json")
