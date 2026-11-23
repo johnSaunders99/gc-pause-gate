@@ -268,6 +268,40 @@ class GateCLI(unittest.TestCase):
                     self.assertEqual(result.stdout, "")
             self.assertIn("duplicate pause summary", result.stderr)
 
+    def test_baseline_dedupe_keeps_skip_counts_and_current_budget_separate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original = str(ROOT / "examples/sample.gc")
+            first_pause = Path(original).read_bytes().splitlines()[2]
+            copy = Path(tmp) / "copy.gc"
+            copy.write_bytes(first_pause + b"\n")
+            flags = ("--baseline", original, "--baseline-append", str(copy), "--baseline-dedupe-exact-overlap")
+            run = self.run_gate("examples/baseline.gc", *flags, "--p95-ms", "18", "--min-pauses", "20", "--json")
+            self.assertEqual(run.returncode, 1, run.stderr)
+            result = json.loads(run.stdout)
+            self.assertEqual(result["pauses"], 20)
+            self.assertEqual(result["status"], "over_budget")
+            self.assertNotIn("skipped_duplicate_pauses", result)
+            self.assertEqual(result["baseline"], dict(pauses=3, p95_ms=17.4, delta_p95_ms=1.6,
+                                                     input_files=2, skipped_duplicate_pauses=1))
+            text = self.run_gate("examples/baseline.gc", *flags)
+            self.assertIn("1 baseline duplicate pauses skipped", text.stdout)
+            current_overlap = self.run_gate(original, "--append", str(copy), *flags)
+            self.assertEqual(current_overlap.returncode, 2)
+            self.assertIn("duplicate pause summary", current_overlap.stderr)
+
+    def test_baseline_dedupe_requires_multiple_files_and_blocks_same_file(self):
+        file = "examples/sample.gc"
+        for flags, expected in (
+            ((), "requires --baseline and --baseline-append"),
+            (("--baseline", file), "requires --baseline and --baseline-append"),
+            (("--baseline", file, "--baseline-append", file), "same log file"),
+        ):
+            with self.subTest(flags=flags):
+                run = self.run_gate(file, "--baseline-dedupe-exact-overlap", *flags, "--json")
+                self.assertEqual(run.returncode, 2)
+                self.assertIn(expected, run.stderr)
+                self.assertEqual(run.stdout, "")
+
     def test_exact_overlap_reports_zero_when_nothing_matches(self):
         result = self.run_gate("examples/sample.gc", "--append", "examples/baseline.gc",
                                "--dedupe-exact-overlap", "--json")

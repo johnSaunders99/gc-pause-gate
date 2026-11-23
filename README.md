@@ -88,7 +88,15 @@ java src/GcPauseGate.java run.gc --baseline old.gc.0 --baseline-append old.gc.1 
 python examples/rotated_demo.py --compare-baseline
 ```
 
-基準和本次各自統計。使用多檔基準時，JSON 在 `baseline.input_files` 回報檔數。`--baseline-append` 需同時提供 `--baseline`，可重複使用；兩者都只接受檔案。基準內有重複實體檔或重疊停頓行就退出 2；即使本次啟用了 `--dedupe-exact-overlap`，也不會替基準去重。最低筆數仍只限制本次。範例用同一次 JVM 的合併日誌對照原始輪替檔，預期筆數與 p95 一樣，差值為 0。
+基準和本次各自統計。使用多檔基準時，JSON 在 `baseline.input_files` 回報檔數。`--baseline-append` 需同時提供 `--baseline`，可重複使用；兩者都只接受檔案。基準預設拒絕重疊停頓行（退出 2）；即使本次啟用了 `--dedupe-exact-overlap`，也不會替基準去重。最低筆數仍只限制本次。範例用同一次 JVM 的合併日誌對照原始輪替檔，預期筆數與 p95 一樣，差值為 0。
+
+若確認是同一次 JVM 匯出時複製了基準停頓行，可加 `--baseline-dedupe-exact-overlap`。它需要同時提供 `--baseline` 與 `--baseline-append`，使用上面的完整行去重規則，並在 `baseline.skipped_duplicate_pauses` 回報略過筆數。同一實體檔仍不接受；本次日誌的去重規則和停頓預算不受影響。
+
+```sh
+python examples/rotated_demo.py --copy-baseline-overlap
+```
+
+此範例故意複製一行真正的 G1 輪替日誌到基準片段，預期基準略過 1 筆，兩邊各保留 12 筆，p95 差值仍為 0。
 
 ## 下一個可驗證的改進
-提供獨立的基準精確去重開關，用只在基準出現的重疊片段驗證略過筆數及差值。
+加入可選的基準最低筆數，用同一份本次日誌搭配不足和剛好達標的基準，驗證比較不能靠少量基準樣本通過。

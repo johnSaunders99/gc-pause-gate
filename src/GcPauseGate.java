@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 
 /** Offline CI gate for completed pauses in HotSpot unified GC logs. */
 public final class GcPauseGate {
-    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--append LOG]... [--dedupe-exact-overlap] [--p95-ms BUDGET] [--baseline LOG [--baseline-append LOG]...] [--slowest N] [--min-pauses N] [--json]";
+    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--append LOG]... [--dedupe-exact-overlap] [--p95-ms BUDGET] [--baseline LOG [--baseline-append LOG]... [--baseline-dedupe-exact-overlap]] [--slowest N] [--min-pauses N] [--json]";
     // A [gc,start] or [gc,phases] entry is not a completed pause. Tags can be padded.
     private static final Pattern PAUSE = Pattern.compile(
         "^(?:\\[[^\\]]+\\])*\\[gc\\s*\\](?:\\[[^\\]]+\\])*\\s+GC\\((\\d+)\\)\\s+Pause\\s+(.+)$");
@@ -76,7 +76,6 @@ public final class GcPauseGate {
 
     private static Sample readSample(String file, List<String> additional, boolean dedupe) throws IOException {
         if (additional.isEmpty()) {
-            if (dedupe) throw new IllegalArgumentException("--dedupe-exact-overlap requires --append");
             try (BufferedReader reader = file.equals("-")
                     ? new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))
                     : Files.newBufferedReader(Path.of(file), StandardCharsets.UTF_8)) {
@@ -144,12 +143,14 @@ public final class GcPauseGate {
             BigDecimal budget = null;
             boolean json = false;
             boolean dedupe = false;
+            boolean baselineDedupe = false;
             Integer slowestCount = null;
             Integer minimumPauses = null;
             for (int i = 0; i < args.length; i++) {
                 String a = args[i];
                 if (a.equals("--json") && !json) json = true;
                 else if (a.equals("--dedupe-exact-overlap") && !dedupe) dedupe = true;
+                else if (a.equals("--baseline-dedupe-exact-overlap") && !baselineDedupe) baselineDedupe = true;
                 else if ((a.equals("--append") || a.equals("--baseline-append")) && i + 1 < args.length) {
                     String next = args[++i];
                     if (next.startsWith("-")) throw new IllegalArgumentException(a + " expects a log file, not stdin or another option");
@@ -183,13 +184,17 @@ public final class GcPauseGate {
             if (file == null) throw new IllegalArgumentException(USAGE);
             if (baselineFile == null && !baselineAdditional.isEmpty())
                 throw new IllegalArgumentException("--baseline-append requires --baseline");
+            if (dedupe && additional.isEmpty())
+                throw new IllegalArgumentException("--dedupe-exact-overlap requires --append");
+            if (baselineDedupe && (baselineFile == null || baselineAdditional.isEmpty()))
+                throw new IllegalArgumentException("--baseline-dedupe-exact-overlap requires --baseline and --baseline-append");
             {
                 Sample sample = readSample(file, additional, dedupe);
                 List<Pause> s = sample.pauses;
                 if (minimumPauses != null && s.size() < minimumPauses)
                     throw new IllegalArgumentException("insufficient completed pauses: observed " + s.size()
                             + ", required " + minimumPauses + "; collect more representative data before gating p95");
-                List<Pause> baseline = baselineFile == null ? null : readSample(baselineFile, baselineAdditional, false).pauses;
+                Sample baseline = baselineFile == null ? null : readSample(baselineFile, baselineAdditional, baselineDedupe);
                 BigDecimal p50 = rank(s, 50), p95 = rank(s, 95), max = s.get(s.size() - 1).duration;
                 List<Pause> slowest = new ArrayList<>();
                 if (slowestCount != null) {
@@ -198,7 +203,7 @@ public final class GcPauseGate {
                             .thenComparingInt(p -> p.fileOrder).thenComparingInt(p -> p.line));
                     slowest = slowest.subList(0, Math.min(slowestCount, slowest.size()));
                 }
-                BigDecimal baselineP95 = baseline == null ? null : rank(baseline, 95);
+                BigDecimal baselineP95 = baseline == null ? null : rank(baseline.pauses, 95);
                 BigDecimal delta = baseline == null ? null : p95.subtract(baselineP95);
                 boolean fail = budget != null && p95.compareTo(budget) > 0;
                 String status = budget == null ? "observed" : fail ? "over_budget" : "within_budget";
@@ -209,9 +214,11 @@ public final class GcPauseGate {
                     if (dedupe) out.printf(",\"skipped_duplicate_pauses\":%d", sample.skipped);
                     if (baseline != null) {
                         out.printf(",\"baseline\":{\"pauses\":%d,\"p95_ms\":%s,\"delta_p95_ms\":%s",
-                                baseline.size(), baselineP95, delta);
+                                baseline.pauses.size(), baselineP95, delta);
                         if (!baselineAdditional.isEmpty())
                             out.printf(",\"input_files\":%d", baselineAdditional.size() + 1);
+                        if (baselineDedupe)
+                            out.printf(",\"skipped_duplicate_pauses\":%d", baseline.skipped);
                         out.print("}");
                     }
                     if (slowestCount != null) {
@@ -230,9 +237,11 @@ public final class GcPauseGate {
                     out.printf("%d pauses | p50 %s ms | p95 %s ms | max %s ms | %s%s",
                             s.size(), p50, p95, max, status, budget == null ? "" : " (p95 budget " + budget + " ms)");
                     if (baseline != null) {
-                        out.printf(" | baseline %d pauses, p95 %s ms", baseline.size(), baselineP95);
+                        out.printf(" | baseline %d pauses, p95 %s ms", baseline.pauses.size(), baselineP95);
                         if (!baselineAdditional.isEmpty())
                             out.printf(" (%d files)", baselineAdditional.size() + 1);
+                        if (baselineDedupe)
+                            out.printf(" | %d baseline duplicate pauses skipped", baseline.skipped);
                         out.printf(" | delta p95 %s ms", delta);
                     }
                     if (!additional.isEmpty()) out.printf(" | %d input files", additional.size() + 1);

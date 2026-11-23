@@ -10,6 +10,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--copy-overlap", action="store_true", help="include a copied real pause and deduplicate it")
 mode.add_argument("--compare-baseline", action="store_true", help="compare a joined log against its original rotations")
+mode.add_argument("--copy-baseline-overlap", action="store_true", help="compare against rotations with a copied baseline pause")
 options = parser.parse_args()
 work = ROOT / "work"
 work.mkdir(exist_ok=True)
@@ -19,7 +20,7 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
                     "-cp", tmp, "ForcePauses"], cwd=tmp, check=True)
     files = sorted(Path(tmp).glob("rot.gc*"))
     args = ["java", str(ROOT / "src/GcPauseGate.java")]
-    if options.compare_baseline:
+    if options.compare_baseline or options.copy_baseline_overlap:
         joined = Path(tmp) / "joined.gc"
         joined.write_bytes(b"\n".join(file.read_bytes() for file in files))
         args.extend((str(joined), "--baseline", str(files[0])))
@@ -29,11 +30,14 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
         args.append(str(files[0]))
         for file in files[1:]:
             args.extend(("--append", str(file)))
-    if options.copy_overlap:
+    if options.copy_overlap or options.copy_baseline_overlap:
         pause = next(line for file in files for line in file.read_text(encoding="utf-8").splitlines()
                      if re.search(r"\[gc\s*\]\s+GC\(\d+\) Pause .*\s[0-9.]+ms$", line))
         copy = Path(tmp) / "overlap.gc"
         copy.write_text(pause + "\n", encoding="utf-8")
-        args.extend(("--append", str(copy), "--dedupe-exact-overlap"))
+        if options.copy_baseline_overlap:
+            args.extend(("--baseline-append", str(copy), "--baseline-dedupe-exact-overlap"))
+        else:
+            args.extend(("--append", str(copy), "--dedupe-exact-overlap"))
     print(f"retained_files={len(files)}", flush=True)
     raise SystemExit(subprocess.run([*args, "--slowest", "1", "--min-pauses", "12", "--p95-ms", "1000", "--json"]).returncode)
