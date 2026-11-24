@@ -11,7 +11,10 @@ mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--copy-overlap", action="store_true", help="include a copied real pause and deduplicate it")
 mode.add_argument("--compare-baseline", action="store_true", help="compare a joined log against its original rotations")
 mode.add_argument("--copy-baseline-overlap", action="store_true", help="compare against rotations with a copied baseline pause")
+parser.add_argument("--baseline-min-pauses", type=int, metavar="N", help="minimum completed baseline pauses")
 options = parser.parse_args()
+if options.baseline_min_pauses is not None and not (options.compare_baseline or options.copy_baseline_overlap):
+    parser.error("--baseline-min-pauses requires a baseline demo mode")
 work = ROOT / "work"
 work.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -40,4 +43,6 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
         else:
             args.extend(("--append", str(copy), "--dedupe-exact-overlap"))
     print(f"retained_files={len(files)}", flush=True)
+    if options.baseline_min_pauses is not None:
+        args.extend(("--baseline-min-pauses", str(options.baseline_min_pauses)))
     raise SystemExit(subprocess.run([*args, "--slowest", "1", "--min-pauses", "12", "--p95-ms", "1000", "--json"]).returncode)

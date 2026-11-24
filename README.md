@@ -98,5 +98,14 @@ python examples/rotated_demo.py --copy-baseline-overlap
 
 此範例故意複製一行真正的 G1 輪替日誌到基準片段，預期基準略過 1 筆，兩邊各保留 12 筆，p95 差值仍為 0。
 
+### 要求基準也有足夠的樣本
+
+```sh
+python examples/rotated_demo.py --copy-baseline-overlap --baseline-min-pauses 12
+python examples/rotated_demo.py --copy-baseline-overlap --baseline-min-pauses 13
+```
+
+`--baseline-min-pauses N` 需要 `--baseline`，接受正整數，只檢查基準合併並去重後的筆數。範例第一個命令有 12 筆並剛好達標；第二個要求 13 筆，退出 2 並回報實際筆數，不產生統計報告。達標後，原有 p95 預算仍只以本次日誌判定。未指定時，基準沿用至少一筆的規則；指定時 JSON 在 `baseline.min_pauses` 記錄門檻。最低筆數不保證基準代表真實工作負載。
+
 ## 下一個可驗證的改進
-加入可選的基準最低筆數，用同一份本次日誌搭配不足和剛好達標的基準，驗證比較不能靠少量基準樣本通過。
+讓 CI 可選擇限制基準與本次的 p95 增幅；用剛好達標、超出與反而改善的資料，驗證它不取代既有絕對預算。

@@ -147,6 +147,35 @@ class GateCLI(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["baseline"]["pauses"], 3)
 
+    def test_baseline_minimum_counts_only_retained_pauses_and_keeps_budget(self):
+        file = "examples/sample.gc"
+        with tempfile.TemporaryDirectory() as tmp:
+            repeat = Path(tmp) / "repeat.gc"
+            repeat.write_bytes((ROOT / file).read_bytes().splitlines()[2] + b"\n")
+            args = ("examples/baseline.gc", "--baseline", file, "--baseline-append", str(repeat),
+                    "--baseline-dedupe-exact-overlap", "--min-pauses", "20", "--json")
+            failed = self.run_gate(*args, "--baseline-min-pauses", "4")
+            self.assertEqual(failed.returncode, 2)
+            self.assertEqual(failed.stdout, "")
+            self.assertIn("baseline pauses: observed 3, required 4", failed.stderr)
+            for budget, expected in (("19", 0), ("18", 1)):
+                with self.subTest(budget=budget):
+                    boundary = self.run_gate(*args, "--baseline-min-pauses", "3", "--p95-ms", budget)
+                    self.assertEqual(boundary.returncode, expected, boundary.stderr)
+                    baseline = json.loads(boundary.stdout)["baseline"]
+                    self.assertEqual((baseline["pauses"], baseline["min_pauses"], baseline["skipped_duplicate_pauses"]),
+                                     (3, 3, 1))
+            self.assertNotIn("min_pauses", json.loads(self.run_gate(*args).stdout)["baseline"])
+
+    def test_baseline_minimum_requires_baseline_and_positive_integer(self):
+        bad = self.run_gate("examples/sample.gc", "--baseline-min-pauses", "3")
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("requires --baseline", bad.stderr)
+        for value in ("0", "-1", "1.5", "2147483648", "--json"):
+            with self.subTest(value=value):
+                self.assertEqual(self.run_gate("examples/sample.gc", "--baseline", "examples/sample.gc",
+                                               "--baseline-min-pauses", value).returncode, 2)
+
     def test_invalid_minimum(self):
         for value in ("0", "-1", "1.5", "2147483648", "--json"):
             with self.subTest(value=value):
