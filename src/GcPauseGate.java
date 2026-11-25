@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 
 /** Offline CI gate for completed pauses in HotSpot unified GC logs. */
 public final class GcPauseGate {
-    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--append LOG]... [--dedupe-exact-overlap] [--p95-ms BUDGET] [--baseline LOG [--baseline-append LOG]... [--baseline-dedupe-exact-overlap] [--baseline-min-pauses N]] [--slowest N] [--min-pauses N] [--json]";
+    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--append LOG]... [--dedupe-exact-overlap] [--p95-ms BUDGET] [--baseline LOG [--baseline-append LOG]... [--baseline-dedupe-exact-overlap] [--baseline-min-pauses N] [--max-p95-increase-ms MS]] [--slowest N] [--min-pauses N] [--json]";
     // A [gc,start] or [gc,phases] entry is not a completed pause. Tags can be padded.
     private static final Pattern PAUSE = Pattern.compile(
         "^(?:\\[[^\\]]+\\])*\\[gc\\s*\\](?:\\[[^\\]]+\\])*\\s+GC\\((\\d+)\\)\\s+Pause\\s+(.+)$");
@@ -141,6 +141,7 @@ public final class GcPauseGate {
             String baselineFile = null;
             List<String> baselineAdditional = new ArrayList<>();
             BigDecimal budget = null;
+            BigDecimal increaseLimit = null;
             boolean json = false;
             boolean dedupe = false;
             boolean baselineDedupe = false;
@@ -181,11 +182,13 @@ public final class GcPauseGate {
                     if (baselineFile.startsWith("-")) throw new IllegalArgumentException(
                             "--baseline expects a log file, not stdin or another option");
                 }
-                else if (a.equals("--p95-ms") && budget == null && i + 1 < args.length) {
+                else if (((a.equals("--p95-ms") && budget == null) ||
+                          (a.equals("--max-p95-increase-ms") && increaseLimit == null)) && i + 1 < args.length) {
                     String n = args[++i];
                     if (!n.matches("[0-9]+(?:\\.[0-9]+)?")) throw new IllegalArgumentException(
-                            "--p95-ms expects a non-negative number of milliseconds");
-                    budget = new BigDecimal(n);
+                            a + " expects a non-negative number of milliseconds");
+                    if (a.equals("--p95-ms")) budget = new BigDecimal(n);
+                    else increaseLimit = new BigDecimal(n);
                 } else if (file == null && (!a.startsWith("-") || a.equals("-"))) file = a;
                 else throw new IllegalArgumentException(USAGE);
             }
@@ -198,6 +201,8 @@ public final class GcPauseGate {
                 throw new IllegalArgumentException("--baseline-dedupe-exact-overlap requires --baseline and --baseline-append");
             if (baselineMinimumPauses != null && baselineFile == null)
                 throw new IllegalArgumentException("--baseline-min-pauses requires --baseline");
+            if (increaseLimit != null && baselineFile == null)
+                throw new IllegalArgumentException("--max-p95-increase-ms requires --baseline");
             {
                 Sample sample = readSample(file, additional, dedupe);
                 List<Pause> s = sample.pauses;
@@ -219,7 +224,9 @@ public final class GcPauseGate {
                 BigDecimal baselineP95 = baseline == null ? null : rank(baseline.pauses, 95);
                 BigDecimal delta = baseline == null ? null : p95.subtract(baselineP95);
                 boolean fail = budget != null && p95.compareTo(budget) > 0;
+                boolean regressed = increaseLimit != null && delta.compareTo(increaseLimit) > 0;
                 String status = budget == null ? "observed" : fail ? "over_budget" : "within_budget";
+                String regressionStatus = regressed ? "regressed" : "within_limit";
                 if (json) {
                     out.printf("{\"pauses\":%d,\"p50_ms\":%s,\"p95_ms\":%s,\"max_ms\":%s,"
                             + "\"budget_p95_ms\":%s,\"status\":\"%s\"", s.size(), p50, p95, max, budget, status);
@@ -234,6 +241,9 @@ public final class GcPauseGate {
                             out.printf(",\"skipped_duplicate_pauses\":%d", baseline.skipped);
                         if (baselineMinimumPauses != null)
                             out.printf(",\"min_pauses\":%d", baselineMinimumPauses);
+                        if (increaseLimit != null)
+                            out.printf(",\"max_p95_increase_ms\":%s,\"regression_status\":\"%s\"",
+                                    increaseLimit, regressionStatus);
                         out.print("}");
                     }
                     if (slowestCount != null) {
@@ -260,6 +270,8 @@ public final class GcPauseGate {
                         if (baselineMinimumPauses != null)
                             out.printf(" | baseline minimum %d pauses", baselineMinimumPauses);
                         out.printf(" | delta p95 %s ms", delta);
+                        if (increaseLimit != null)
+                            out.printf(" | p95 increase %s (limit %s ms)", regressionStatus, increaseLimit);
                     }
                     if (!additional.isEmpty()) out.printf(" | %d input files", additional.size() + 1);
                     if (dedupe) out.printf(" | %d duplicate pauses skipped", sample.skipped);
@@ -267,7 +279,7 @@ public final class GcPauseGate {
                     for (Pause p : slowest) out.printf("slowest | GC(%s) | line %d | %s ms%s%n", p.gcId, p.line,
                             p.duration, p.source == null ? "" : " | file " + p.source);
                 }
-                return fail ? 1 : 0;
+                return fail || regressed ? 1 : 0;
             }
         } catch (IOException | IllegalArgumentException problem) {
             err.println("gc-pause-gate: " + problem.getMessage());

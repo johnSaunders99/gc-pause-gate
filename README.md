@@ -107,5 +107,16 @@ python examples/rotated_demo.py --copy-baseline-overlap --baseline-min-pauses 13
 
 `--baseline-min-pauses N` 需要 `--baseline`，接受正整數，只檢查基準合併並去重後的筆數。範例第一個命令有 12 筆並剛好達標；第二個要求 13 筆，退出 2 並回報實際筆數，不產生統計報告。達標後，原有 p95 預算仍只以本次日誌判定。未指定時，基準沿用至少一筆的規則；指定時 JSON 在 `baseline.min_pauses` 記錄門檻。最低筆數不保證基準代表真實工作負載。
 
+### 絕對值沒超標，也能限制相對增幅
+
+```sh
+java src/GcPauseGate.java examples/baseline.gc --baseline examples/sample.gc --p95-ms 19 --max-p95-increase-ms 1.5 --json
+python examples/rotated_demo.py --compare-baseline --max-p95-increase-ms 0
+```
+
+`--max-p95-increase-ms` 需要 `--baseline`，接受非負十進位毫秒值。本次 p95 減去基準 p95 若大於上限，退出 1；恰好相等或改善均通過增幅檢查。若也指定絕對預算（`--p95-ms`），兩者皆需通過。JSON 頂層 `status` 保留絕對預算判定，增幅判定另列在 `baseline.regression_status`（`regressed` 或 `within_limit`）。
+
+第一個命令的絕對值 19 ms 正好達標，但比基準多 1.6 ms，因此仍退出 1。第二個命令用同一次 JVM 的合併日誌對比原始輪替片段，預期增幅為零、退出 0。
+
 ## 下一個可驗證的改進
-讓 CI 可選擇限制基準與本次的 p95 增幅；用剛好達標、超出與反而改善的資料，驗證它不取代既有絕對預算。
+在基準報告加上最慢停頓及其來源；用跨檔輪替日誌核對同時長排序和來源行號。

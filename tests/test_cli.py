@@ -176,6 +176,40 @@ class GateCLI(unittest.TestCase):
                 self.assertEqual(self.run_gate("examples/sample.gc", "--baseline", "examples/sample.gc",
                                                "--baseline-min-pauses", value).returncode, 2)
 
+    def test_baseline_regression_gate_is_independent_of_absolute_budget(self):
+        args = ("examples/baseline.gc", "--baseline", "examples/sample.gc", "--json")
+        for limit, budget, code, bounds in (
+                ("1.6", "19", 0, ("within_limit", "within_budget")),
+                ("1.59", "19", 1, ("regressed", "within_budget")),
+                ("1.6", "18", 1, ("within_limit", "over_budget")),
+                ("1.59", "18", 1, ("regressed", "over_budget"))):
+            with self.subTest(limit=limit, budget=budget):
+                r = self.run_gate(*args, "--max-p95-increase-ms", limit, "--p95-ms", budget)
+                self.assertEqual(r.returncode, code, r.stderr)
+                report = json.loads(r.stdout)
+                self.assertEqual((report["baseline"]["regression_status"], report["status"]), bounds)
+                self.assertEqual(report["baseline"]["delta_p95_ms"], 1.6)
+                self.assertEqual(report["baseline"]["max_p95_increase_ms"], float(limit))
+        improved = self.run_gate("examples/sample.gc", "--baseline", "examples/baseline.gc",
+                                 "--max-p95-increase-ms", "0", "--json")
+        self.assertEqual(improved.returncode, 0, improved.stderr)
+        self.assertEqual(json.loads(improved.stdout)["baseline"]["delta_p95_ms"], -1.6)
+        r = self.run_gate("examples/baseline.gc", "--baseline", "examples/sample.gc",
+                          "--max-p95-increase-ms", "1.5")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("p95 increase regressed (limit 1.5 ms)", r.stdout)
+
+    def test_baseline_regression_limit_rejects_missing_baseline_and_invalid_values(self):
+        r = self.run_gate("examples/sample.gc", "--max-p95-increase-ms", "0")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("requires --baseline", r.stderr)
+        for value in ("-1", "1e2", "NaN", "--json"):
+            with self.subTest(value=value):
+                r = self.run_gate("examples/sample.gc", "--baseline", "examples/sample.gc",
+                                  "--max-p95-increase-ms", value)
+                self.assertEqual(r.returncode, 2)
+                self.assertEqual(r.stdout, "")
+
     def test_invalid_minimum(self):
         for value in ("0", "-1", "1.5", "2147483648", "--json"):
             with self.subTest(value=value):
