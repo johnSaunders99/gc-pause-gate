@@ -12,10 +12,13 @@ mode.add_argument("--copy-overlap", action="store_true", help="include a copied 
 mode.add_argument("--compare-baseline", action="store_true", help="compare a joined log against its original rotations")
 mode.add_argument("--copy-baseline-overlap", action="store_true", help="compare against rotations with a copied baseline pause")
 parser.add_argument("--baseline-min-pauses", type=int, metavar="N", help="minimum completed baseline pauses")
+parser.add_argument("--baseline-slowest", type=int, metavar="N", help="report the N longest baseline pauses")
 parser.add_argument("--max-p95-increase-ms", metavar="MS", help="maximum p95 increase over the baseline")
 options = parser.parse_args()
 if options.baseline_min_pauses is not None and not (options.compare_baseline or options.copy_baseline_overlap):
     parser.error("--baseline-min-pauses requires a baseline demo mode")
+if options.baseline_slowest is not None and not (options.compare_baseline or options.copy_baseline_overlap):
+    parser.error("--baseline-slowest requires a baseline demo mode")
 if options.max_p95_increase_ms is not None and not (options.compare_baseline or options.copy_baseline_overlap):
     parser.error("--max-p95-increase-ms requires a baseline demo mode")
 work = ROOT / "work"
@@ -48,6 +51,8 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     print(f"retained_files={len(files)}", flush=True)
     if options.baseline_min_pauses is not None:
         args.extend(("--baseline-min-pauses", str(options.baseline_min_pauses)))
+    if options.baseline_slowest is not None:
+        args.extend(("--baseline-slowest", str(options.baseline_slowest)))
     if options.max_p95_increase_ms is not None:
         args.extend(("--max-p95-increase-ms", options.max_p95_increase_ms))
     raise SystemExit(subprocess.run([*args, "--slowest", "1", "--min-pauses", "12", "--p95-ms", "1000", "--json"]).returncode)

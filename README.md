@@ -118,5 +118,13 @@ python examples/rotated_demo.py --compare-baseline --max-p95-increase-ms 0
 
 第一個命令的絕對值 19 ms 正好達標，但比基準多 1.6 ms，因此仍退出 1。第二個命令用同一次 JVM 的合併日誌對比原始輪替片段，預期增幅為零、退出 0。
 
+### 找到基準的最慢停頓
+
+```sh
+python examples/rotated_demo.py --compare-baseline --baseline-slowest 3 --max-p95-increase-ms 0
+```
+
+`--baseline-slowest N` 需要 `--baseline`，在 `baseline.slowest` 回報最多 N 筆去重後的基準停頓。每筆包含 GC 編號、毫秒數、檔案與原始行號。時長相同時先按檔案指定順序，再按行號。這是排查資訊，與本次 `--slowest` 完全獨立，不影響預算與增幅判定。
+
 ## 下一個可驗證的改進
-在基準報告加上最慢停頓及其來源；用跨檔輪替日誌核對同時長排序和來源行號。
+列出各輪替片段貢獻的停頓筆數；用空片段及重疊片段驗證去重後各檔筆數加總與總樣本數一致。

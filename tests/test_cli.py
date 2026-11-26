@@ -112,6 +112,37 @@ class GateCLI(unittest.TestCase):
         text = self.run_gate("-", "--slowest", "1", data=log)
         self.assertIn("slowest | GC(9) | line 3 | 5.00 ms", text.stdout)
 
+    def test_baseline_slowest_keeps_cross_file_ties_and_does_not_enable_current_ranking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = [Path(tmp) / name for name in ("first.gc", "second.gc")]
+            first.write_text("[info][gc] GC(1) Pause Remark 5.0ms\nignored\n[info][gc] GC(2) Pause Remark 5.00ms\n",
+                             encoding="utf-8")
+            second.write_text("[info][gc] GC(3) Pause Remark 5.000ms\n", encoding="utf-8")
+            args = ("examples/sample.gc", "--baseline", str(first), "--baseline-append", str(second))
+            run = self.run_gate(*args, "--baseline-slowest", "10", "--p95-ms", "10", "--json")
+            self.assertEqual(run.returncode, 1, run.stderr)
+            report = json.loads(run.stdout)
+            self.assertNotIn("slowest", report)
+            self.assertEqual([(p["gc_id"], p["line"], p["file"]) for p in report["baseline"]["slowest"]],
+                             [("1", 1, str(first)), ("2", 3, str(first)), ("3", 1, str(second))])
+            text = self.run_gate(*args, "--baseline-slowest", "1")
+            self.assertEqual(text.returncode, 0, text.stderr)
+            self.assertIn(f"baseline slowest | GC(1) | line 1 | 5.0 ms | file {first}", text.stdout)
+            self.assertNotIn("slowest", json.loads(self.run_gate(*args, "--json").stdout)["baseline"])
+
+    def test_baseline_slowest_requires_baseline_and_positive_count(self):
+        r = self.run_gate("examples/sample.gc", "--baseline-slowest", "1")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("requires --baseline", r.stderr)
+        for value in ("0", "-1", "1.5", "2147483648"):
+            with self.subTest(value=value):
+                self.assertEqual(self.run_gate("examples/sample.gc", "--baseline", "examples/sample.gc",
+                                               "--baseline-slowest", value).returncode, 2)
+        r = self.run_gate("examples/sample.gc", "--baseline", "examples/sample.gc",
+                          "--baseline-slowest", "1", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["baseline"]["slowest"][0]["file"], "examples/sample.gc")
+
     def test_invalid_slowest_count(self):
         for value in ("0", "-1", "1.5", "2147483648"):
             with self.subTest(value=value):
@@ -274,6 +305,19 @@ class GateCLI(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["pauses"], len(lines))
             self.assertEqual(len(lines), 12)
+            baseline = ["examples/sample.gc", "--baseline", str(files[0])]
+            for file in files[1:]:
+                baseline.extend(("--baseline-append", str(file)))
+            ranked = self.run_gate(*baseline, "--baseline-slowest", "3", "--json")
+            self.assertEqual(ranked.returncode, 0, ranked.stderr)
+            slowest = json.loads(ranked.stdout)["baseline"]["slowest"]
+            self.assertEqual([p["duration_ms"] for p in slowest],
+                             sorted((float(line.rsplit(" ", 1)[1][:-2]) for line in lines), reverse=True)[:3])
+            for p in slowest:
+                self.assertIn(Path(p["file"]), files)
+                source = Path(p["file"]).read_text(encoding="utf-8").splitlines()[p["line"] - 1]
+                self.assertIn(f'GC({p["gc_id"]}) Pause', source)
+                self.assertEqual(float(source.rsplit(" ", 1)[1][:-2]), p["duration_ms"])
 
     def test_exact_overlap_preserves_peak_per_file_multiplicity_and_provenance(self):
         with tempfile.TemporaryDirectory() as tmp:

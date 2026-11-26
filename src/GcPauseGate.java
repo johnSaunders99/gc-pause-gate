@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 
 /** Offline CI gate for completed pauses in HotSpot unified GC logs. */
 public final class GcPauseGate {
-    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--append LOG]... [--dedupe-exact-overlap] [--p95-ms BUDGET] [--baseline LOG [--baseline-append LOG]... [--baseline-dedupe-exact-overlap] [--baseline-min-pauses N] [--max-p95-increase-ms MS]] [--slowest N] [--min-pauses N] [--json]";
+    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--append LOG]... [--dedupe-exact-overlap] [--p95-ms BUDGET] [--baseline LOG [--baseline-append LOG]... [--baseline-dedupe-exact-overlap] [--baseline-min-pauses N] [--max-p95-increase-ms MS] [--baseline-slowest N]] [--slowest N] [--min-pauses N] [--json]";
     // A [gc,start] or [gc,phases] entry is not a completed pause. Tags can be padded.
     private static final Pattern PAUSE = Pattern.compile(
         "^(?:\\[[^\\]]+\\])*\\[gc\\s*\\](?:\\[[^\\]]+\\])*\\s+GC\\((\\d+)\\)\\s+Pause\\s+(.+)$");
@@ -132,6 +132,34 @@ public final class GcPauseGate {
         return result.append('"').toString();
     }
 
+    private static List<Pause> slowest(List<Pause> pauses, int count) {
+        List<Pause> ranked = new ArrayList<>(pauses);
+        ranked.sort(Comparator.comparing((Pause p) -> p.duration).reversed()
+                .thenComparingInt(p -> p.fileOrder).thenComparingInt(p -> p.line));
+        return ranked.subList(0, Math.min(count, ranked.size()));
+    }
+
+    private static void writeSlowestJson(PrintStream out, List<Pause> pauses, String defaultFile) {
+        out.print(",\"slowest\":[");
+        for (int i = 0; i < pauses.size(); i++) {
+            Pause p = pauses.get(i);
+            out.printf("%s{\"gc_id\":\"%s\",\"line\":%d,\"duration_ms\":%s",
+                    i == 0 ? "" : ",", p.gcId, p.line, p.duration);
+            String source = p.source == null ? defaultFile : p.source;
+            if (source != null) out.print(",\"file\":" + jsonString(source));
+            out.print("}");
+        }
+        out.print("]");
+    }
+
+    private static void writeSlowestText(PrintStream out, List<Pause> pauses, String label, String defaultFile) {
+        for (Pause p : pauses) {
+            String source = p.source == null ? defaultFile : p.source;
+            out.printf("%s | GC(%s) | line %d | %s ms%s%n", label, p.gcId, p.line, p.duration,
+                    source == null ? "" : " | file " + source);
+        }
+    }
+
     static int run(String[] args, PrintStream out, PrintStream err) {
         if (args.length == 0) { err.println(USAGE); return 2; }
         if (args.length == 1 && args[0].equals("--help")) { out.println(USAGE); return 0; }
@@ -146,6 +174,7 @@ public final class GcPauseGate {
             boolean dedupe = false;
             boolean baselineDedupe = false;
             Integer slowestCount = null;
+            Integer baselineSlowestCount = null;
             Integer minimumPauses = null;
             Integer baselineMinimumPauses = null;
             for (int i = 0; i < args.length; i++) {
@@ -171,11 +200,14 @@ public final class GcPauseGate {
                     if (baselineMinimumPauses < 1)
                         throw new IllegalArgumentException("--baseline-min-pauses expects a positive integer");
                 }
-                else if (a.equals("--slowest") && slowestCount == null && i + 1 < args.length) {
+                else if (((a.equals("--slowest") && slowestCount == null) ||
+                          (a.equals("--baseline-slowest") && baselineSlowestCount == null)) && i + 1 < args.length) {
                     String n = args[++i];
-                    if (!n.matches("[0-9]+")) throw new IllegalArgumentException("--slowest expects a positive integer");
-                    slowestCount = Integer.valueOf(n);
-                    if (slowestCount < 1) throw new IllegalArgumentException("--slowest expects a positive integer");
+                    if (!n.matches("[0-9]+")) throw new IllegalArgumentException(a + " expects a positive integer");
+                    int count = Integer.parseInt(n);
+                    if (count < 1) throw new IllegalArgumentException(a + " expects a positive integer");
+                    if (a.equals("--slowest")) slowestCount = count;
+                    else baselineSlowestCount = count;
                 }
                 else if (a.equals("--baseline") && baselineFile == null && i + 1 < args.length) {
                     baselineFile = args[++i];
@@ -203,6 +235,8 @@ public final class GcPauseGate {
                 throw new IllegalArgumentException("--baseline-min-pauses requires --baseline");
             if (increaseLimit != null && baselineFile == null)
                 throw new IllegalArgumentException("--max-p95-increase-ms requires --baseline");
+            if (baselineSlowestCount != null && baselineFile == null)
+                throw new IllegalArgumentException("--baseline-slowest requires --baseline");
             {
                 Sample sample = readSample(file, additional, dedupe);
                 List<Pause> s = sample.pauses;
@@ -214,13 +248,9 @@ public final class GcPauseGate {
                     throw new IllegalArgumentException("insufficient completed baseline pauses: observed "
                             + baseline.pauses.size() + ", required " + baselineMinimumPauses);
                 BigDecimal p50 = rank(s, 50), p95 = rank(s, 95), max = s.get(s.size() - 1).duration;
-                List<Pause> slowest = new ArrayList<>();
-                if (slowestCount != null) {
-                    slowest.addAll(s);
-                    slowest.sort(Comparator.comparing((Pause p) -> p.duration).reversed()
-                            .thenComparingInt(p -> p.fileOrder).thenComparingInt(p -> p.line));
-                    slowest = slowest.subList(0, Math.min(slowestCount, slowest.size()));
-                }
+                List<Pause> slowest = slowestCount == null ? List.of() : slowest(s, slowestCount);
+                List<Pause> baselineSlowest = baselineSlowestCount == null ? List.of()
+                        : slowest(baseline.pauses, baselineSlowestCount);
                 BigDecimal baselineP95 = baseline == null ? null : rank(baseline.pauses, 95);
                 BigDecimal delta = baseline == null ? null : p95.subtract(baselineP95);
                 boolean fail = budget != null && p95.compareTo(budget) > 0;
@@ -244,19 +274,10 @@ public final class GcPauseGate {
                         if (increaseLimit != null)
                             out.printf(",\"max_p95_increase_ms\":%s,\"regression_status\":\"%s\"",
                                     increaseLimit, regressionStatus);
+                        if (baselineSlowestCount != null) writeSlowestJson(out, baselineSlowest, baselineFile);
                         out.print("}");
                     }
-                    if (slowestCount != null) {
-                        out.print(",\"slowest\":[");
-                        for (int i = 0; i < slowest.size(); i++) {
-                            Pause p = slowest.get(i);
-                            out.printf("%s{\"gc_id\":\"%s\",\"line\":%d,\"duration_ms\":%s",
-                                    i == 0 ? "" : ",", p.gcId, p.line, p.duration);
-                            if (p.source != null) out.print(",\"file\":" + jsonString(p.source));
-                            out.print("}");
-                        }
-                        out.print("]");
-                    }
+                    if (slowestCount != null) writeSlowestJson(out, slowest, null);
                     out.println("}");
                 } else {
                     out.printf("%d pauses | p50 %s ms | p95 %s ms | max %s ms | %s%s",
@@ -276,8 +297,8 @@ public final class GcPauseGate {
                     if (!additional.isEmpty()) out.printf(" | %d input files", additional.size() + 1);
                     if (dedupe) out.printf(" | %d duplicate pauses skipped", sample.skipped);
                     out.println();
-                    for (Pause p : slowest) out.printf("slowest | GC(%s) | line %d | %s ms%s%n", p.gcId, p.line,
-                            p.duration, p.source == null ? "" : " | file " + p.source);
+                    writeSlowestText(out, slowest, "slowest", null);
+                    writeSlowestText(out, baselineSlowest, "baseline slowest", baselineFile);
                 }
                 return fail || regressed ? 1 : 0;
             }
