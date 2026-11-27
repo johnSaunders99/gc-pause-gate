@@ -126,5 +126,13 @@ python examples/rotated_demo.py --compare-baseline --baseline-slowest 3 --max-p9
 
 `--baseline-slowest N` 需要 `--baseline`，在 `baseline.slowest` 回報最多 N 筆去重後的基準停頓。每筆包含 GC 編號、毫秒數、檔案與原始行號。時長相同時先按檔案指定順序，再按行號。這是排查資訊，與本次 `--slowest` 完全獨立，不影響預算與增幅判定。
 
+### 逐檔查看輪替日誌貢獻了多少筆
+
+```sh
+python examples/rotated_demo.py --copy-baseline-overlap --show-file-counts --max-p95-increase-ms 0
+```
+
+加入 `--show-file-counts` 後，JSON 的 `file_counts` 與 `baseline.file_counts` 各自依輸入順序列出檔名、保留筆數 `pauses` 和略過的重複筆數 `skipped_duplicate_pauses`。讀 stdin 時檔名為 `-`。空輪替片段會列出兩個零；完全重疊的片段則可能保留零筆但略過數不為零。範例用真正 G1 輪替檔比較，基準的額外複製檔顯示保留 0、略過 1。
+
 ## 下一個可驗證的改進
-列出各輪替片段貢獻的停頓筆數；用空片段及重疊片段驗證去重後各檔筆數加總與總樣本數一致。
+評估讀取 gzip 輪替日誌；將同一份真實 JVM 日誌壓縮前後對照，並確認截斷的壓縮檔只回報輸入錯誤。

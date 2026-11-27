@@ -335,6 +335,39 @@ class GateCLI(unittest.TestCase):
                              [(str(x), 1), (str(x), 2), (str(y), 3), (str(y), 4)])
             self.assertEqual(self.run_gate(*args, "--min-pauses", "5").returncode, 2)
 
+    def test_file_counts_include_empty_fragments_and_sum_retained_and_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, empty, b = [Path(tmp) / name for name in ("a.gc", "empty.gc", "b.gc")]
+            first = "[info][gc] GC(1) Pause Remark 5.0ms\n"
+            second = "[info][gc] GC(2) Pause Remark 7.0ms\n"
+            a.write_text(first, encoding="utf-8")
+            empty.write_text("[info][gc,start] GC(2) Pause Remark\n", encoding="utf-8")
+            b.write_text(first + second, encoding="utf-8")
+            args = (str(a), "--append", str(empty), "--append", str(b), "--dedupe-exact-overlap",
+                    "--baseline", str(b), "--baseline-append", str(a), "--baseline-dedupe-exact-overlap")
+            r = self.run_gate(*args, "--show-file-counts", "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            report = json.loads(r.stdout)
+            for sample, expected in (
+                (report, [(str(a), 1, 0), (str(empty), 0, 0), (str(b), 1, 1)]),
+                (report["baseline"], [(str(b), 2, 0), (str(a), 0, 1)]),
+            ):
+                entries = sample["file_counts"]
+                self.assertEqual([(x["file"], x["pauses"], x["skipped_duplicate_pauses"]) for x in entries], expected)
+                for key in ("pauses", "skipped_duplicate_pauses"):
+                    self.assertEqual(sum(x[key] for x in entries), sample[key])
+            plain = json.loads(self.run_gate(*args, "--json").stdout)
+            self.assertNotIn("file_counts", plain)
+            self.assertNotIn("file_counts", plain["baseline"])
+            text = self.run_gate(*args, "--show-file-counts")
+            self.assertIn("0 kept | 1 duplicate pauses skipped", text.stdout)
+
+    def test_file_counts_can_show_single_stdin_source(self):
+        r = self.run_gate("-", "--show-file-counts", "--json", data="[info][gc] GC(1) Pause Remark 5.0ms\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["file_counts"],
+                         [{"file": "-", "pauses": 1, "skipped_duplicate_pauses": 0}])
+
     def test_exact_overlap_requires_multiple_distinct_files(self):
         file = "examples/sample.gc"
         for args in ((file,), (file, "--append", file)):

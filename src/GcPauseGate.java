@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 
 /** Offline CI gate for completed pauses in HotSpot unified GC logs. */
 public final class GcPauseGate {
-    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--append LOG]... [--dedupe-exact-overlap] [--p95-ms BUDGET] [--baseline LOG [--baseline-append LOG]... [--baseline-dedupe-exact-overlap] [--baseline-min-pauses N] [--max-p95-increase-ms MS] [--baseline-slowest N]] [--slowest N] [--min-pauses N] [--json]";
+    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--append LOG]... [--dedupe-exact-overlap] [--p95-ms BUDGET] [--baseline LOG [--baseline-append LOG]... [--baseline-dedupe-exact-overlap] [--baseline-min-pauses N] [--max-p95-increase-ms MS] [--baseline-slowest N]] [--slowest N] [--min-pauses N] [--show-file-counts] [--json]";
     // A [gc,start] or [gc,phases] entry is not a completed pause. Tags can be padded.
     private static final Pattern PAUSE = Pattern.compile(
         "^(?:\\[[^\\]]+\\])*\\[gc\\s*\\](?:\\[[^\\]]+\\])*\\s+GC\\((\\d+)\\)\\s+Pause\\s+(.+)$");
@@ -65,12 +65,24 @@ public final class GcPauseGate {
         return sorted.get(index).duration;
     }
 
+    private static final class FileCount {
+        final String file;
+        final int kept, skipped;
+        FileCount(String file, int kept, int skipped) {
+            this.file = file;
+            this.kept = kept;
+            this.skipped = skipped;
+        }
+    }
+
     private static final class Sample {
         final List<Pause> pauses;
         final int skipped;
-        Sample(List<Pause> pauses, int skipped) {
+        final List<FileCount> fileCounts;
+        Sample(List<Pause> pauses, List<FileCount> fileCounts) {
             this.pauses = pauses;
-            this.skipped = skipped;
+            this.fileCounts = fileCounts;
+            this.skipped = fileCounts.stream().mapToInt(c -> c.skipped).sum();
         }
     }
 
@@ -79,7 +91,8 @@ public final class GcPauseGate {
             try (BufferedReader reader = file.equals("-")
                     ? new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))
                     : Files.newBufferedReader(Path.of(file), StandardCharsets.UTF_8)) {
-                return new Sample(readPauses(reader), 0);
+                List<Pause> pauses = readPauses(reader);
+                return new Sample(pauses, List.of(new FileCount(file, pauses.size(), 0)));
             }
         }
         if (file.equals("-")) throw new IllegalArgumentException("stdin cannot be combined with --append");
@@ -88,7 +101,7 @@ public final class GcPauseGate {
         files.addAll(additional);
         List<Pause> combined = new ArrayList<>();
         Map<String, Integer> priorCounts = new HashMap<>();
-        int skipped = 0;
+        List<FileCount> fileCounts = new ArrayList<>();
         for (int i = 0; i < files.size(); i++) {
             String source = files.get(i);
             for (int j = 0; j < i; j++)
@@ -101,6 +114,7 @@ public final class GcPauseGate {
                     throw new IllegalArgumentException(source + ": " + problem.getMessage(), problem);
                 }
                 Map<String, Integer> fragmentCounts = new HashMap<>();
+                int kept = 0;
                 for (Pause p : fragment) {
                     int earlier = priorCounts.getOrDefault(p.text, 0);
                     if (!dedupe && earlier > 0)
@@ -109,17 +123,18 @@ public final class GcPauseGate {
                     // Match occurrences, not just strings: never reduce the count below
                     // the highest multiplicity present in a single fragment.
                     if (fragmentCounts.merge(p.text, 1, Integer::sum) <= earlier) {
-                        skipped++;
                         continue;
                     }
                     combined.add(new Pause(p.gcId, p.line, p.duration, p.text, source, i));
+                    kept++;
                 }
+                fileCounts.add(new FileCount(source, kept, fragment.size() - kept));
                 fragmentCounts.forEach((line, count) -> priorCounts.merge(line, count, Math::max));
             }
         }
         if (combined.isEmpty()) throw new IllegalArgumentException("no completed GC pauses found in supplied logs");
         combined.sort(Comparator.comparing((Pause p) -> p.duration).thenComparingInt(p -> p.fileOrder).thenComparingInt(p -> p.line));
-        return new Sample(combined, skipped);
+        return new Sample(combined, fileCounts);
     }
 
     private static String jsonString(String text) {
@@ -160,6 +175,22 @@ public final class GcPauseGate {
         }
     }
 
+    private static void writeFileCountsJson(PrintStream out, List<FileCount> counts) {
+        out.print(",\"file_counts\":[");
+        for (int i = 0; i < counts.size(); i++) {
+            FileCount c = counts.get(i);
+            out.printf("%s{\"file\":%s,\"pauses\":%d,\"skipped_duplicate_pauses\":%d}",
+                    i == 0 ? "" : ",", jsonString(c.file), c.kept, c.skipped);
+        }
+        out.print("]");
+    }
+
+    private static void writeFileCountsText(PrintStream out, List<FileCount> counts, String label) {
+        for (FileCount c : counts)
+            out.printf("%s | %s | %d kept | %d duplicate pauses skipped%n",
+                    label, jsonString(c.file), c.kept, c.skipped);
+    }
+
     static int run(String[] args, PrintStream out, PrintStream err) {
         if (args.length == 0) { err.println(USAGE); return 2; }
         if (args.length == 1 && args[0].equals("--help")) { out.println(USAGE); return 0; }
@@ -171,6 +202,7 @@ public final class GcPauseGate {
             BigDecimal budget = null;
             BigDecimal increaseLimit = null;
             boolean json = false;
+            boolean showFileCounts = false;
             boolean dedupe = false;
             boolean baselineDedupe = false;
             Integer slowestCount = null;
@@ -180,6 +212,7 @@ public final class GcPauseGate {
             for (int i = 0; i < args.length; i++) {
                 String a = args[i];
                 if (a.equals("--json") && !json) json = true;
+                else if (a.equals("--show-file-counts") && !showFileCounts) showFileCounts = true;
                 else if (a.equals("--dedupe-exact-overlap") && !dedupe) dedupe = true;
                 else if (a.equals("--baseline-dedupe-exact-overlap") && !baselineDedupe) baselineDedupe = true;
                 else if ((a.equals("--append") || a.equals("--baseline-append")) && i + 1 < args.length) {
@@ -262,6 +295,7 @@ public final class GcPauseGate {
                             + "\"budget_p95_ms\":%s,\"status\":\"%s\"", s.size(), p50, p95, max, budget, status);
                     if (!additional.isEmpty()) out.printf(",\"input_files\":%d", additional.size() + 1);
                     if (dedupe) out.printf(",\"skipped_duplicate_pauses\":%d", sample.skipped);
+                    if (showFileCounts) writeFileCountsJson(out, sample.fileCounts);
                     if (baseline != null) {
                         out.printf(",\"baseline\":{\"pauses\":%d,\"p95_ms\":%s,\"delta_p95_ms\":%s",
                                 baseline.pauses.size(), baselineP95, delta);
@@ -275,6 +309,7 @@ public final class GcPauseGate {
                             out.printf(",\"max_p95_increase_ms\":%s,\"regression_status\":\"%s\"",
                                     increaseLimit, regressionStatus);
                         if (baselineSlowestCount != null) writeSlowestJson(out, baselineSlowest, baselineFile);
+                        if (showFileCounts) writeFileCountsJson(out, baseline.fileCounts);
                         out.print("}");
                     }
                     if (slowestCount != null) writeSlowestJson(out, slowest, null);
@@ -299,6 +334,10 @@ public final class GcPauseGate {
                     out.println();
                     writeSlowestText(out, slowest, "slowest", null);
                     writeSlowestText(out, baselineSlowest, "baseline slowest", baselineFile);
+                    if (showFileCounts) {
+                        writeFileCountsText(out, sample.fileCounts, "input file");
+                        if (baseline != null) writeFileCountsText(out, baseline.fileCounts, "baseline file");
+                    }
                 }
                 return fail || regressed ? 1 : 0;
             }

@@ -14,6 +14,7 @@ mode.add_argument("--copy-baseline-overlap", action="store_true", help="compare 
 parser.add_argument("--baseline-min-pauses", type=int, metavar="N", help="minimum completed baseline pauses")
 parser.add_argument("--baseline-slowest", type=int, metavar="N", help="report the N longest baseline pauses")
 parser.add_argument("--max-p95-increase-ms", metavar="MS", help="maximum p95 increase over the baseline")
+parser.add_argument("--show-file-counts", action="store_true", help="report retained and skipped samples by input file")
 options = parser.parse_args()
 if options.baseline_min_pauses is not None and not (options.compare_baseline or options.copy_baseline_overlap):
     parser.error("--baseline-min-pauses requires a baseline demo mode")
@@ -55,4 +56,6 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
         args.extend(("--baseline-slowest", str(options.baseline_slowest)))
     if options.max_p95_increase_ms is not None:
         args.extend(("--max-p95-increase-ms", options.max_p95_increase_ms))
+    if options.show_file_counts:
+        args.append("--show-file-counts")
     raise SystemExit(subprocess.run([*args, "--slowest", "1", "--min-pauses", "12", "--p95-ms", "1000", "--json"]).returncode)
