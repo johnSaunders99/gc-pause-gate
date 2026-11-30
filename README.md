@@ -134,5 +134,13 @@ python examples/rotated_demo.py --copy-baseline-overlap --show-file-counts --max
 
 加入 `--show-file-counts` 後，JSON 的 `file_counts` 與 `baseline.file_counts` 各自依輸入順序列出檔名、保留筆數 `pauses` 和略過的重複筆數 `skipped_duplicate_pauses`。讀 stdin 時檔名為 `-`。空輪替片段會列出兩個零；完全重疊的片段則可能保留零筆但略過數不為零。範例用真正 G1 輪替檔比較，基準的額外複製檔顯示保留 0、略過 1。
 
+### 直接讀取 gzip 輪替檔
+
+```sh
+python examples/rotated_demo.py --compare-baseline --gzip-baseline --max-p95-increase-ms 0
+```
+
+以不分大小寫的 `.gz` 副檔名辨識 gzip；本次、基準和輪替片段都可以混用壓縮與純文字。檔案保持唯讀，不會解壓落地。行號以解壓後的 UTF-8 文字為準、來源仍指向壓縮檔；`-` 仍只接受純文字。範例以合併的純文字對比同一份 G1 日誌的 gzip 片段，預期樣本及 p95 相同。gzip 讀取、校驗或 UTF-8 解碼失敗會退出 2，不輸出部分結果。
+
 ## 下一個可驗證的改進
-評估讀取 gzip 輪替日誌；將同一份真實 JVM 日誌壓縮前後對照，並確認截斷的壓縮檔只回報輸入錯誤。
+評估選用的 JVM 來源一致性檢查；用帶 PID 裝飾欄位的片段驗證同 PID 可合併、混入其他 PID 時會被指出。

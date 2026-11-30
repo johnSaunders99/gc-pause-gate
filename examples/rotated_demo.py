@@ -1,5 +1,6 @@
 """Generate real G1 rotated logs and feed all retained fragments to the gate."""
 import argparse
+import gzip
 import re
 import subprocess
 import tempfile
@@ -15,7 +16,10 @@ parser.add_argument("--baseline-min-pauses", type=int, metavar="N", help="minimu
 parser.add_argument("--baseline-slowest", type=int, metavar="N", help="report the N longest baseline pauses")
 parser.add_argument("--max-p95-increase-ms", metavar="MS", help="maximum p95 increase over the baseline")
 parser.add_argument("--show-file-counts", action="store_true", help="report retained and skipped samples by input file")
+parser.add_argument("--gzip-baseline", action="store_true", help="compress the real baseline rotations before comparison")
 options = parser.parse_args()
+if options.gzip_baseline and not (options.compare_baseline or options.copy_baseline_overlap):
+    parser.error("--gzip-baseline requires a baseline demo mode")
 if options.baseline_min_pauses is not None and not (options.compare_baseline or options.copy_baseline_overlap):
     parser.error("--baseline-min-pauses requires a baseline demo mode")
 if options.baseline_slowest is not None and not (options.compare_baseline or options.copy_baseline_overlap):
@@ -33,8 +37,15 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
     if options.compare_baseline or options.copy_baseline_overlap:
         joined = Path(tmp) / "joined.gc"
         joined.write_bytes(b"\n".join(file.read_bytes() for file in files))
-        args.extend((str(joined), "--baseline", str(files[0])))
-        for file in files[1:]:
+        baseline = files
+        if options.gzip_baseline:
+            baseline = []
+            for file in files:
+                compressed = file.with_name(file.name + ".gz")
+                compressed.write_bytes(gzip.compress(file.read_bytes(), mtime=0))
+                baseline.append(compressed)
+        args.extend((str(joined), "--baseline", str(baseline[0])))
+        for file in baseline[1:]:
             args.extend(("--baseline-append", str(file)))
     else:
         args.append(str(files[0]))

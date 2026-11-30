@@ -1,5 +1,6 @@
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.math.BigDecimal;
@@ -9,10 +10,12 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
 /** Offline CI gate for completed pauses in HotSpot unified GC logs. */
 public final class GcPauseGate {
@@ -86,14 +89,31 @@ public final class GcPauseGate {
         }
     }
 
+    private static List<Pause> readLog(String file, boolean allowEmpty) throws IOException {
+        if (file.equals("-")) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+                return readPauses(reader, allowEmpty);
+            }
+        }
+        Path path = Path.of(file);
+        if (file.toLowerCase(Locale.ROOT).endsWith(".gz")) {
+            try (InputStream raw = Files.newInputStream(path);
+                 GZIPInputStream gzip = new GZIPInputStream(raw);
+                 BufferedReader reader = new BufferedReader(new InputStreamReader(gzip, StandardCharsets.UTF_8.newDecoder()))) {
+                return readPauses(reader, allowEmpty);
+            } catch (IOException problem) {
+                throw new IOException(file + ": cannot read gzip log: " + problem.getMessage(), problem);
+            }
+        }
+        try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+            return readPauses(reader, allowEmpty);
+        }
+    }
+
     private static Sample readSample(String file, List<String> additional, boolean dedupe) throws IOException {
         if (additional.isEmpty()) {
-            try (BufferedReader reader = file.equals("-")
-                    ? new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))
-                    : Files.newBufferedReader(Path.of(file), StandardCharsets.UTF_8)) {
-                List<Pause> pauses = readPauses(reader);
-                return new Sample(pauses, List.of(new FileCount(file, pauses.size(), 0)));
-            }
+            List<Pause> pauses = readLog(file, false);
+            return new Sample(pauses, List.of(new FileCount(file, pauses.size(), 0)));
         }
         if (file.equals("-")) throw new IllegalArgumentException("stdin cannot be combined with --append");
         List<String> files = new ArrayList<>();
@@ -107,9 +127,9 @@ public final class GcPauseGate {
             for (int j = 0; j < i; j++)
                 if (Files.isSameFile(Path.of(source), Path.of(files.get(j))))
                     throw new IllegalArgumentException("same log file supplied more than once: " + source);
-            try (BufferedReader reader = Files.newBufferedReader(Path.of(source), StandardCharsets.UTF_8)) {
+            {
                 List<Pause> fragment;
-                try { fragment = readPauses(reader, true); }
+                try { fragment = readLog(source, true); }
                 catch (IllegalArgumentException problem) {
                     throw new IllegalArgumentException(source + ": " + problem.getMessage(), problem);
                 }

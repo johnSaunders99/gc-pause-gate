@@ -1,3 +1,4 @@
+import gzip
 import json
 import re
 import subprocess
@@ -288,6 +289,41 @@ class GateCLI(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn(str(other), result.stderr)
             self.assertEqual(self.run_gate("-", "--append", str(empty), data="").returncode, 2)
+
+    def test_gzip_log_matches_plain_and_retains_compressed_file_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            compressed = Path(tmp) / "sample.GZ"
+            original = (ROOT / "examples/sample.gc").read_bytes()
+            compressed.write_bytes(gzip.compress(original, mtime=0))
+            args = ("--p95-ms", "10", "--slowest", "1", "--json")
+            plain = self.run_gate("examples/sample.gc", *args)
+            zipped = self.run_gate(str(compressed), *args)
+            self.assertEqual((plain.returncode, zipped.returncode), (1, 1))
+            self.assertEqual(json.loads(zipped.stdout), json.loads(plain.stdout))
+            mixed = self.run_gate("examples/sample.gc", "--append", str(compressed),
+                                  "--dedupe-exact-overlap", "--show-file-counts", "--json")
+            self.assertEqual(mixed.returncode, 0, mixed.stderr)
+            result = json.loads(mixed.stdout)
+            self.assertEqual(result["pauses"], 3)
+            self.assertEqual(result["file_counts"][-1], {
+                "file": str(compressed), "pauses": 0, "skipped_duplicate_pauses": 3,
+            })
+            self.assertEqual(set(Path(tmp).iterdir()), {compressed})
+
+    def test_gzip_log_rejects_partial_or_invalid_input_with_no_report(self):
+        original = (ROOT / "examples/sample.gc").read_bytes()
+        data = gzip.compress(original, mtime=0)
+        bad_crc = data[:-8] + bytes([data[-8] ^ 1]) + data[-7:]
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "bad.gz"
+            for damaged in (data[:-1], bad_crc, original, gzip.compress(b"\xff")):
+                with self.subTest(size=len(damaged)):
+                    file.write_bytes(damaged)
+                    result = self.run_gate("examples/sample.gc", "--baseline", str(file), "--json")
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("cannot read gzip log", result.stderr)
+                    self.assertIn(str(file), result.stderr)
 
     def test_real_rotated_jvm_logs_match_retained_summaries(self):
         with tempfile.TemporaryDirectory() as tmp:
