@@ -290,6 +290,37 @@ class GateCLI(unittest.TestCase):
             self.assertIn(str(other), result.stderr)
             self.assertEqual(self.run_gate("-", "--append", str(empty), data="").returncode, 2)
 
+    def test_pid_guard_accepts_independent_pids_but_rejects_mixed_fragments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, old, other = [Path(tmp) / name for name in ("a.gc", "b.gz", "old.gc", "other.gc")]
+            a.write_text("[44][info][gc] GC(0) Pause Remark 5.00ms\n", encoding="utf-8")
+            b.write_bytes(gzip.compress(b"[44][gc] GC(1) Pause Remark 2.00ms\n"))
+            old.write_text("[55][info][gc] GC(0) Pause Remark 7.00ms\n", encoding="utf-8")
+            other.write_text("[66][info][gc] GC(1) Pause Remark 1.00ms\n", encoding="utf-8")
+            args = (str(a), "--append", str(b), "--baseline", str(old), "--require-consistent-pid", "--json")
+            result = self.run_gate(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual((report["pid"], report["baseline"]["pid"], report["pauses"]), ("44", "55", 2))
+            for flag, expected in (("--append", "44"), ("--baseline-append", "55")):
+                with self.subTest(flag=flag):
+                    blocked = self.run_gate(*args, flag, str(other))
+                    self.assertEqual(blocked.returncode, 2)
+                    self.assertEqual(blocked.stdout, "")
+                    self.assertIn(f"{other}: line 1: mixed JVM PIDs: expected {expected}, found 66", blocked.stderr)
+
+    def test_pid_guard_requires_known_decoration_shape_and_preserves_default(self):
+        for decoration in ("[info][gc]", "[0.1s][44][info][gc]", "[44][12][info][gc]"):
+            with self.subTest(decoration=decoration):
+                data = f"{decoration} GC(1) Pause Remark 5ms\n"
+                ordinary = self.run_gate("-", "--json", data=data)
+                self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+                self.assertNotIn("pid", json.loads(ordinary.stdout))
+                guarded = self.run_gate("-", "--require-consistent-pid", "--json", data=data)
+                self.assertEqual(guarded.returncode, 2)
+                self.assertIn("-: line 1: expected a PID decoration", guarded.stderr)
+                self.assertEqual(guarded.stdout, "")
+
     def test_gzip_log_matches_plain_and_retains_compressed_file_provenance(self):
         with tempfile.TemporaryDirectory() as tmp:
             compressed = Path(tmp) / "sample.GZ"

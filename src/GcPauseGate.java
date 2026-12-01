@@ -19,11 +19,13 @@ import java.util.zip.GZIPInputStream;
 
 /** Offline CI gate for completed pauses in HotSpot unified GC logs. */
 public final class GcPauseGate {
-    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--append LOG]... [--dedupe-exact-overlap] [--p95-ms BUDGET] [--baseline LOG [--baseline-append LOG]... [--baseline-dedupe-exact-overlap] [--baseline-min-pauses N] [--max-p95-increase-ms MS] [--baseline-slowest N]] [--slowest N] [--min-pauses N] [--show-file-counts] [--json]";
+    private static final String USAGE = "Usage: java src/GcPauseGate.java LOG|- [--append LOG]... [--dedupe-exact-overlap] [--p95-ms BUDGET] [--baseline LOG [--baseline-append LOG]... [--baseline-dedupe-exact-overlap] [--baseline-min-pauses N] [--max-p95-increase-ms MS] [--baseline-slowest N]] [--slowest N] [--min-pauses N] [--show-file-counts] [--require-consistent-pid] [--json]";
     // A [gc,start] or [gc,phases] entry is not a completed pause. Tags can be padded.
     private static final Pattern PAUSE = Pattern.compile(
         "^(?:\\[[^\\]]+\\])*\\[gc\\s*\\](?:\\[[^\\]]+\\])*\\s+GC\\((\\d+)\\)\\s+Pause\\s+(.+)$");
     private static final Pattern END = Pattern.compile("\\s(\\d+(?:\\.\\d+)?)ms\\s*$");
+    private static final Pattern PID = Pattern.compile(
+        "^\\[([1-9][0-9]*)\\](?:\\[(?:trace|debug|info|warning|error)\\s*\\])?\\[gc\\s*\\]");
 
     static final class Pause {
         final String gcId;
@@ -157,6 +159,30 @@ public final class GcPauseGate {
         return new Sample(combined, fileCounts);
     }
 
+    private static String pausePid(Pause pause, String defaultFile) {
+        Matcher match = PID.matcher(pause.text);
+        if (!match.find())
+            throw new IllegalArgumentException(pauseLocation(pause, defaultFile)
+                    + ": expected a PID decoration; use HotSpot decorators pid,level,tags or pid,tags");
+        return match.group(1);
+    }
+
+    private static String pauseLocation(Pause pause, String defaultFile) {
+        return (pause.source == null ? defaultFile : pause.source) + ": line " + pause.line;
+    }
+
+    private static String consistentPid(Sample sample, String defaultFile) {
+        Pause first = sample.pauses.stream().min(Comparator.comparingInt((Pause p) -> p.fileOrder)
+                .thenComparingInt(p -> p.line)).orElseThrow();
+        String expected = pausePid(first, defaultFile);
+        for (Pause pause : sample.pauses) {
+            String actual = pausePid(pause, defaultFile);
+            if (!expected.equals(actual)) throw new IllegalArgumentException(pauseLocation(pause, defaultFile)
+                    + ": mixed JVM PIDs: expected " + expected + ", found " + actual);
+        }
+        return expected;
+    }
+
     private static String jsonString(String text) {
         StringBuilder result = new StringBuilder("\"");
         for (char c : text.toCharArray()) {
@@ -223,6 +249,7 @@ public final class GcPauseGate {
             BigDecimal increaseLimit = null;
             boolean json = false;
             boolean showFileCounts = false;
+            boolean requireConsistentPid = false;
             boolean dedupe = false;
             boolean baselineDedupe = false;
             Integer slowestCount = null;
@@ -233,6 +260,7 @@ public final class GcPauseGate {
                 String a = args[i];
                 if (a.equals("--json") && !json) json = true;
                 else if (a.equals("--show-file-counts") && !showFileCounts) showFileCounts = true;
+                else if (a.equals("--require-consistent-pid") && !requireConsistentPid) requireConsistentPid = true;
                 else if (a.equals("--dedupe-exact-overlap") && !dedupe) dedupe = true;
                 else if (a.equals("--baseline-dedupe-exact-overlap") && !baselineDedupe) baselineDedupe = true;
                 else if ((a.equals("--append") || a.equals("--baseline-append")) && i + 1 < args.length) {
@@ -292,11 +320,13 @@ public final class GcPauseGate {
                 throw new IllegalArgumentException("--baseline-slowest requires --baseline");
             {
                 Sample sample = readSample(file, additional, dedupe);
+                String pid = requireConsistentPid ? consistentPid(sample, file) : null;
                 List<Pause> s = sample.pauses;
                 if (minimumPauses != null && s.size() < minimumPauses)
                     throw new IllegalArgumentException("insufficient completed pauses: observed " + s.size()
                             + ", required " + minimumPauses + "; collect more representative data before gating p95");
                 Sample baseline = baselineFile == null ? null : readSample(baselineFile, baselineAdditional, baselineDedupe);
+                String baselinePid = requireConsistentPid && baseline != null ? consistentPid(baseline, baselineFile) : null;
                 if (baselineMinimumPauses != null && baseline.pauses.size() < baselineMinimumPauses)
                     throw new IllegalArgumentException("insufficient completed baseline pauses: observed "
                             + baseline.pauses.size() + ", required " + baselineMinimumPauses);
@@ -316,6 +346,7 @@ public final class GcPauseGate {
                     if (!additional.isEmpty()) out.printf(",\"input_files\":%d", additional.size() + 1);
                     if (dedupe) out.printf(",\"skipped_duplicate_pauses\":%d", sample.skipped);
                     if (showFileCounts) writeFileCountsJson(out, sample.fileCounts);
+                    if (pid != null) out.print(",\"pid\":" + jsonString(pid));
                     if (baseline != null) {
                         out.printf(",\"baseline\":{\"pauses\":%d,\"p95_ms\":%s,\"delta_p95_ms\":%s",
                                 baseline.pauses.size(), baselineP95, delta);
@@ -330,6 +361,7 @@ public final class GcPauseGate {
                                     increaseLimit, regressionStatus);
                         if (baselineSlowestCount != null) writeSlowestJson(out, baselineSlowest, baselineFile);
                         if (showFileCounts) writeFileCountsJson(out, baseline.fileCounts);
+                        if (baselinePid != null) out.print(",\"pid\":" + jsonString(baselinePid));
                         out.print("}");
                     }
                     if (slowestCount != null) writeSlowestJson(out, slowest, null);
@@ -351,6 +383,8 @@ public final class GcPauseGate {
                     }
                     if (!additional.isEmpty()) out.printf(" | %d input files", additional.size() + 1);
                     if (dedupe) out.printf(" | %d duplicate pauses skipped", sample.skipped);
+                    if (pid != null) out.printf(" | JVM PID %s", pid);
+                    if (baselinePid != null) out.printf(" | baseline JVM PID %s", baselinePid);
                     out.println();
                     writeSlowestText(out, slowest, "slowest", null);
                     writeSlowestText(out, baselineSlowest, "baseline slowest", baselineFile);

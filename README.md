@@ -142,5 +142,13 @@ python examples/rotated_demo.py --compare-baseline --gzip-baseline --max-p95-inc
 
 以不分大小寫的 `.gz` 副檔名辨識 gzip；本次、基準和輪替片段都可以混用壓縮與純文字。檔案保持唯讀，不會解壓落地。行號以解壓後的 UTF-8 文字為準、來源仍指向壓縮檔；`-` 仍只接受純文字。範例以合併的純文字對比同一份 G1 日誌的 gzip 片段，預期樣本及 p95 相同。gzip 讀取、校驗或 UTF-8 解碼失敗會退出 2，不輸出部分結果。
 
+### 避免混入另一個 JVM 的輪替日誌
+
+```sh
+python examples/rotated_demo.py --compare-baseline --gzip-baseline --require-consistent-pid --max-p95-increase-ms 0
+```
+
+用 [HotSpot `-Xlog`](https://docs.oracle.com/en/java/javase/17/docs/specs/man/java.html) 的 `pid,level,tags` 或 `pid,tags` 裝飾欄位產生日誌，再設定 `--require-consistent-pid`。工具要求每筆保留的停頓摘要都具有一致的首欄 PID；本次與基準分別檢查，兩組可有不同 PID。混入不同 PID 或欄位格式不符時，退出 2 並指出來源檔與行號，不輸出統計；成功時 JSON 會列出 `pid` 及適用時的 `baseline.pid`。空片段不提供 PID 證據。不要拿此選項解讀只有 TID 的日誌，或將相同 PID 視為不同主機、不同開機期間一定是同一程序。
+
 ## 下一個可驗證的改進
-評估選用的 JVM 來源一致性檢查；用帶 PID 裝飾欄位的片段驗證同 PID 可合併、混入其他 PID 時會被指出。
+評估可辨識主機名與 PID 的日誌格式；用相同 PID、不同主機名的兩個片段驗證可辨別混入的來源。
