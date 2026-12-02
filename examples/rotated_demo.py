@@ -17,7 +17,9 @@ parser.add_argument("--baseline-slowest", type=int, metavar="N", help="report th
 parser.add_argument("--max-p95-increase-ms", metavar="MS", help="maximum p95 increase over the baseline")
 parser.add_argument("--show-file-counts", action="store_true", help="report retained and skipped samples by input file")
 parser.add_argument("--gzip-baseline", action="store_true", help="compress the real baseline rotations before comparison")
-parser.add_argument("--require-consistent-pid", action="store_true", help="log and check one PID per sample")
+origin = parser.add_mutually_exclusive_group()
+origin.add_argument("--require-consistent-pid", action="store_true", help="log and check one PID per sample")
+origin.add_argument("--require-consistent-jvm", action="store_true", help="log and check hostname and PID per sample")
 options = parser.parse_args()
 if options.gzip_baseline and not (options.compare_baseline or options.copy_baseline_overlap):
     parser.error("--gzip-baseline requires a baseline demo mode")
@@ -31,7 +33,8 @@ work = ROOT / "work"
 work.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=work) as tmp:
     subprocess.run(["javac", "--release", "11", "-d", tmp, str(ROOT / "examples/ForcePauses.java")], check=True)
-    decorators = "pid,level,tags" if options.require_consistent_pid else ""
+    decorators = ("hostname,pid,level,tags" if options.require_consistent_jvm
+                  else "pid,level,tags" if options.require_consistent_pid else "")
     subprocess.run(["java", "-Xmx64m", "-XX:+UseG1GC", f"-Xlog:gc*:file=rot.gc:{decorators}:filecount=32,filesize=1K",
                     "-cp", tmp, "ForcePauses"], cwd=tmp, check=True)
     files = sorted(Path(tmp).glob("rot.gc*"))
@@ -73,4 +76,6 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
         args.append("--show-file-counts")
     if options.require_consistent_pid:
         args.append("--require-consistent-pid")
+    if options.require_consistent_jvm:
+        args.append("--require-consistent-jvm")
     raise SystemExit(subprocess.run([*args, "--slowest", "1", "--min-pauses", "12", "--p95-ms", "1000", "--json"]).returncode)

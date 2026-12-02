@@ -150,5 +150,13 @@ python examples/rotated_demo.py --compare-baseline --gzip-baseline --require-con
 
 用 [HotSpot `-Xlog`](https://docs.oracle.com/en/java/javase/17/docs/specs/man/java.html) 的 `pid,level,tags` 或 `pid,tags` 裝飾欄位產生日誌，再設定 `--require-consistent-pid`。工具要求每筆保留的停頓摘要都具有一致的首欄 PID；本次與基準分別檢查，兩組可有不同 PID。混入不同 PID 或欄位格式不符時，退出 2 並指出來源檔與行號，不輸出統計；成功時 JSON 會列出 `pid` 及適用時的 `baseline.pid`。空片段不提供 PID 證據。不要拿此選項解讀只有 TID 的日誌，或將相同 PID 視為不同主機、不同開機期間一定是同一程序。
 
+### 分辨不同主機上相同的 PID
+
+```sh
+python examples/rotated_demo.py --compare-baseline --gzip-baseline --require-consistent-jvm --max-p95-increase-ms 0
+```
+
+跨主機收集時，請用 HotSpot 的 `hostname,pid,level,tags` 或 `hostname,pid,tags`，並使用 `--require-consistent-jvm` **取代** `--require-consistent-pid`。同一組的每筆保留停頓都須具有相同的 `hostname` 和 `pid`，基準及本次各自檢查。主機名按日誌中的 ASCII 字串精確比對（可含點、底線及連字號）。不同主機但 PID 一樣仍為退出 2，且不輸出統計。這不能辨識同主機的 PID 重用。
+
 ## 下一個可驗證的改進
-評估可辨識主機名與 PID 的日誌格式；用相同 PID、不同主機名的兩個片段驗證可辨別混入的來源。
+用同一 JVM 的 `hostname,pid` 日誌，驗證額外加入 `uptime` 裝飾欄位時也可檢查來源，並明確拒絕不符合的欄位排列。

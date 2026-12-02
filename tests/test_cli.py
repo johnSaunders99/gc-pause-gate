@@ -309,6 +309,31 @@ class GateCLI(unittest.TestCase):
                     self.assertEqual(blocked.stdout, "")
                     self.assertIn(f"{other}: line 1: mixed JVM PIDs: expected {expected}, found 66", blocked.stderr)
 
+    def test_jvm_origin_rejects_same_pid_from_different_hosts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            a, b, baseline = (folder / name for name in ("a.gc", "b.gc", "baseline.gc"))
+            a.write_text("[worker-a.example][44][info][gc] GC(0) Pause Full 3ms\n", encoding="utf-8")
+            b.write_text("[worker-a.example][44][gc] GC(1) Pause Full 4ms\n", encoding="utf-8")
+            baseline.write_text("[worker-b][99][info][gc] GC(0) Pause Full 2ms\n", encoding="utf-8")
+            flags = (str(a), "--append", str(b), "--baseline", str(baseline), "--require-consistent-jvm", "--json")
+            result = self.run_gate(*flags)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual((report["hostname"], report["pid"], report["pauses"]), ("worker-a.example", "44", 2))
+            self.assertEqual((report["baseline"]["hostname"], report["baseline"]["pid"]), ("worker-b", "99"))
+            for prefix, error in (
+                ("[worker-b][44]", "mixed JVM origins: expected worker-a.example:44, found worker-b:44"),
+                ("[worker-a.example][45]", "mixed JVM origins: expected worker-a.example:44, found worker-a.example:45"),
+                ("[44]", "expected hostname and PID decorations"),
+            ):
+                with self.subTest(prefix=prefix):
+                    b.write_text(f"{prefix}[info][gc] GC(1) Pause Full 4ms\n", encoding="utf-8")
+                    result = self.run_gate(*flags)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(f"{b}: line 1: {error}", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
     def test_pid_guard_requires_known_decoration_shape_and_preserves_default(self):
         for decoration in ("[info][gc]", "[0.1s][44][info][gc]", "[44][12][info][gc]"):
             with self.subTest(decoration=decoration):
