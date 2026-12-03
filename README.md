@@ -158,5 +158,11 @@ python examples/rotated_demo.py --compare-baseline --gzip-baseline --require-con
 
 跨主機收集時，請用 HotSpot 的 `hostname,pid,level,tags` 或 `hostname,pid,tags`，並使用 `--require-consistent-jvm` **取代** `--require-consistent-pid`。同一組的每筆保留停頓都須具有相同的 `hostname` 和 `pid`，基準及本次各自檢查。主機名按日誌中的 ASCII 字串精確比對（可含點、底線及連字號）。不同主機但 PID 一樣仍為退出 2，且不輸出統計。這不能辨識同主機的 PID 重用。
 
+需要保留 JVM 運行時間時，也可選 `uptime,hostname,pid,level,tags`（或省略 `level`）。工具接受 HotSpot 輸出的首欄 `[0.123s]`，不把運行時間當作來源的一部分；不接受錯序或 `uptimemillis` 取代 `uptime`。可重現範例：
+
+```sh
+python examples/rotated_demo.py --compare-baseline --gzip-baseline --require-consistent-jvm --with-uptime --max-p95-increase-ms 0
+```
+
 ## 下一個可驗證的改進
-用同一 JVM 的 `hostname,pid` 日誌，驗證額外加入 `uptime` 裝飾欄位時也可檢查來源，並明確拒絕不符合的欄位排列。
+支援明確的 `uptimemillis` 裝飾格式，驗證其與 `uptime` 不會混淆，且不同主機仍不合併。

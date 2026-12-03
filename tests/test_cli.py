@@ -334,6 +334,26 @@ class GateCLI(unittest.TestCase):
                     self.assertIn(f"{b}: line 1: {error}", result.stderr)
                     self.assertEqual(result.stdout, "")
 
+    def test_jvm_origin_accepts_uptime_in_hotspot_order_without_treating_it_as_identity(self):
+        lines = ("[0.013s][worker-a][44][info][gc] GC(0) Pause Full 3ms\n"
+                 "[12.345s][worker-a][44][gc] GC(1) Pause Full 4ms\n")
+        flags = ("-", "--require-consistent-jvm", "--json")
+        passed = self.run_gate(*flags, data=lines)
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        report = json.loads(passed.stdout)
+        self.assertEqual((report["hostname"], report["pid"], report["pauses"]), ("worker-a", "44", 2))
+        for prefix, error in (
+            ("[worker-a][44][12.345s]", "expected hostname and PID decorations"),
+            ("[12345ms][worker-a][44]", "expected hostname and PID decorations"),
+            ("[12.345s][worker-b][44]", "mixed JVM origins"),
+        ):
+            with self.subTest(prefix=prefix):
+                changed = lines.replace("[12.345s][worker-a][44]", prefix)
+                result = self.run_gate(*flags, data=changed)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"-: line 2: {error}", result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_pid_guard_requires_known_decoration_shape_and_preserves_default(self):
         for decoration in ("[info][gc]", "[0.1s][44][info][gc]", "[44][12][info][gc]"):
             with self.subTest(decoration=decoration):
