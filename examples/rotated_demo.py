@@ -20,10 +20,12 @@ parser.add_argument("--gzip-baseline", action="store_true", help="compress the r
 origin = parser.add_mutually_exclusive_group()
 origin.add_argument("--require-consistent-pid", action="store_true", help="log and check one PID per sample")
 origin.add_argument("--require-consistent-jvm", action="store_true", help="log and check hostname and PID per sample")
-parser.add_argument("--with-uptime", action="store_true", help="include uptime with the JVM origin decorators")
+clock = parser.add_mutually_exclusive_group()
+clock.add_argument("--with-uptime", action="store_true", help="include uptime with the JVM origin decorators")
+clock.add_argument("--with-uptimemillis", action="store_true", help="include millisecond uptime with the JVM origin decorators")
 options = parser.parse_args()
-if options.with_uptime and not options.require_consistent_jvm:
-    parser.error("--with-uptime requires --require-consistent-jvm")
+if (options.with_uptime or options.with_uptimemillis) and not options.require_consistent_jvm:
+    parser.error("uptime options require --require-consistent-jvm")
 if options.gzip_baseline and not (options.compare_baseline or options.copy_baseline_overlap):
     parser.error("--gzip-baseline requires a baseline demo mode")
 if options.baseline_min_pauses is not None and not (options.compare_baseline or options.copy_baseline_overlap):
@@ -40,6 +42,8 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
                   else "pid,level,tags" if options.require_consistent_pid else "")
     if options.with_uptime:
         decorators = "uptime," + decorators
+    elif options.with_uptimemillis:
+        decorators = "uptimemillis," + decorators
     subprocess.run(["java", "-Xmx64m", "-XX:+UseG1GC", f"-Xlog:gc*:file=rot.gc:{decorators}:filecount=32,filesize=1K",
                     "-cp", tmp, "ForcePauses"], cwd=tmp, check=True)
     files = sorted(Path(tmp).glob("rot.gc*"))

@@ -342,9 +342,14 @@ class GateCLI(unittest.TestCase):
         self.assertEqual(passed.returncode, 0, passed.stderr)
         report = json.loads(passed.stdout)
         self.assertEqual((report["hostname"], report["pid"], report["pauses"]), ("worker-a", "44", 2))
+        millis = lines.replace("0.013s", "13ms").replace("12.345s", "12345ms")
+        passed = self.run_gate(*flags, data=millis)
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertEqual(json.loads(passed.stdout)["pauses"], 2)
         for prefix, error in (
+            ("[12345ms][worker-b][44]", "mixed JVM origins"),
             ("[worker-a][44][12.345s]", "expected hostname and PID decorations"),
-            ("[12345ms][worker-a][44]", "expected hostname and PID decorations"),
+            ("[12.345ms][worker-a][44]", "expected hostname and PID decorations"),
             ("[12.345s][worker-b][44]", "mixed JVM origins"),
         ):
             with self.subTest(prefix=prefix):
