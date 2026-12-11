@@ -69,7 +69,11 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
         pause = next(line for file in files for line in file.read_text(encoding="utf-8").splitlines()
                      if re.search(r"\[gc\s*\]\s+GC\(\d+\) Pause .*\s[0-9.]+ms$", line))
         copy = Path(tmp) / "overlap.gc"
-        copy.write_text(pause + "\n", encoding="utf-8")
+        if options.gzip_baseline:
+            copy = copy.with_suffix(".gc.gz")
+            copy.write_bytes(gzip.compress((pause + "\n").encode("utf-8"), mtime=0))
+        else:
+            copy.write_text(pause + "\n", encoding="utf-8")
         if options.copy_baseline_overlap:
             args.extend(("--baseline-append", str(copy), "--baseline-dedupe-exact-overlap"))
         else:

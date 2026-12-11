@@ -166,5 +166,11 @@ python examples/rotated_demo.py --compare-baseline --gzip-baseline --require-con
 
 日誌也可選用 uptimemillis，以 [123ms] 格式記錄運行時間。將上例的 --with-uptime 換成 --with-uptimemillis 即可重現。
 
+帶毫秒運行時間的真實日誌也可重現 gzip 基準的重疊去重：
+
+    python examples/rotated_demo.py --copy-baseline-overlap --gzip-baseline --require-consistent-jvm --with-uptimemillis --max-p95-increase-ms 0
+
+基準應恰好略過一筆，與合併日誌的停頓筆數、p95 相同。
+
 ## 下一個可驗證的改進
-驗證帶運行時間的輪替重疊片段仍可精確去重，且 p95 不變。
+在不同片段中保留相同 GC 編號、不同運行時間的停頓，驗證工具不會誤去重。

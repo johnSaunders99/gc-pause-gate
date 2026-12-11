@@ -2,6 +2,7 @@ import gzip
 import json
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -524,6 +525,20 @@ class GateCLI(unittest.TestCase):
                     self.assertEqual(result.returncode, 2)
                     self.assertEqual(result.stdout, "")
             self.assertIn("duplicate pause summary", result.stderr)
+
+    def test_gzip_uptime_overlap_preserves_p95_in_real_rotated_demo(self):
+        result = subprocess.run(
+            [sys.executable, "examples/rotated_demo.py", "--copy-baseline-overlap", "--gzip-baseline",
+             "--require-consistent-jvm", "--with-uptimemillis", "--max-p95-increase-ms", "0"],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout.splitlines()[-1])
+        baseline = report["baseline"]
+        self.assertEqual(baseline["skipped_duplicate_pauses"], 1)
+        self.assertEqual(report["pauses"], baseline["pauses"])
+        self.assertEqual(report["p95_ms"], baseline["p95_ms"])
+        self.assertEqual(baseline["delta_p95_ms"], 0)
 
     def test_baseline_dedupe_keeps_skip_counts_and_current_budget_separate(self):
         with tempfile.TemporaryDirectory() as tmp:
