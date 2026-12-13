@@ -526,15 +526,44 @@ class GateCLI(unittest.TestCase):
                     self.assertEqual(result.stdout, "")
             self.assertIn("duplicate pause summary", result.stderr)
 
+    def test_exact_overlap_distinguishes_equal_gc_ids_by_uptime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = Path(tmp) / "first.gc", Path(tmp) / "second.gc.gz"
+            line = b"[120ms][worker-a][44][info][gc] GC(7) Pause Remark 3.0ms\n"
+            first.write_bytes(line)
+            second.write_bytes(gzip.compress(line + line.replace(b"120ms", b"140ms")))
+            run = self.run_gate(first, "--append", second, "--dedupe-exact-overlap",
+                                "--require-consistent-jvm", "--slowest", "2", "--json")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            data = json.loads(run.stdout)
+            self.assertEqual((data["pauses"], data["skipped_duplicate_pauses"]), (2, 1))
+            self.assertEqual([(p["gc_id"], p["uptime"], p["file"], p["line"]) for p in data["slowest"]],
+                             [("7", "120ms", str(first), 1), ("7", "140ms", str(second), 2)])
+
+    def test_slowest_preserves_uptime_units_without_mistaking_a_hostname_for_a_clock(self):
+        for prefix, expected in (("[1.020s][worker-a]", "1.020s"), ("[120ms]", None)):
+            with self.subTest(prefix=prefix):
+                run = self.run_gate("-", "--require-consistent-jvm", "--slowest", "1", "--json",
+                                    data=f"{prefix}[44][gc] GC(1) Pause Full 4ms\n")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                pause, = json.loads(run.stdout)["slowest"]
+                if expected is None:
+                    self.assertNotIn("uptime", pause)
+                else:
+                    self.assertEqual(pause["uptime"], expected)
+
     def test_gzip_uptime_overlap_preserves_p95_in_real_rotated_demo(self):
         result = subprocess.run(
             [sys.executable, "examples/rotated_demo.py", "--copy-baseline-overlap", "--gzip-baseline",
-             "--require-consistent-jvm", "--with-uptimemillis", "--max-p95-increase-ms", "0"],
+             "--require-consistent-jvm", "--with-uptimemillis", "--baseline-slowest", "1",
+             "--max-p95-increase-ms", "0"],
             cwd=ROOT, capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout.splitlines()[-1])
         baseline = report["baseline"]
+        self.assertRegex(report["slowest"][0]["uptime"], r"^\d+ms$")
+        self.assertEqual(report["slowest"][0]["uptime"], baseline["slowest"][0]["uptime"])
         self.assertEqual(baseline["skipped_duplicate_pauses"], 1)
         self.assertEqual(report["pauses"], baseline["pauses"])
         self.assertEqual(report["p95_ms"], baseline["p95_ms"])

@@ -25,11 +25,11 @@ public final class GcPauseGate {
         "^(?:\\[[^\\]]+\\])*\\[gc\\s*\\](?:\\[[^\\]]+\\])*\\s+GC\\((\\d+)\\)\\s+Pause\\s+(.+)$");
     private static final Pattern END = Pattern.compile("\\s(\\d+(?:\\.\\d+)?)ms\\s*$");
     private static final String PID_AND_TAGS =
-        "\\[([1-9][0-9]*)\\](?:\\[(?:trace|debug|info|warning|error)\\s*\\])?\\[gc\\s*\\]";
+        "\\[(?<pid>[1-9][0-9]*)\\](?:\\[(?:trace|debug|info|warning|error)\\s*\\])?\\[gc\\s*\\]";
     private static final Pattern PID = Pattern.compile("^" + PID_AND_TAGS);
     // HotSpot emits uptime before hostname and PID, regardless of the order in -Xlog.
     private static final Pattern HOST_AND_PID = Pattern.compile(
-        "^(?:\\[[0-9]+(?:\\.[0-9]{3}s|ms)\\])?\\[([A-Za-z0-9_.-]+)\\]" + PID_AND_TAGS);
+        "^(?:\\[(?<uptime>[0-9]+(?:\\.[0-9]{3}s|ms))\\])?\\[(?<hostname>[A-Za-z0-9_.-]+)\\]" + PID_AND_TAGS);
 
     static final class Pause {
         final String gcId;
@@ -178,7 +178,7 @@ public final class GcPauseGate {
             throw new IllegalArgumentException(pauseLocation(pause, defaultFile) + (requireHostname
                     ? ": expected hostname and PID decorations; use HotSpot decorators hostname,pid,level,tags or hostname,pid,tags (optional uptime or uptimemillis)"
                     : ": expected a PID decoration; use HotSpot decorators pid,level,tags or pid,tags"));
-        return requireHostname ? new JvmOrigin(match.group(1), match.group(2)) : new JvmOrigin(null, match.group(1));
+        return new JvmOrigin(requireHostname ? match.group("hostname") : null, match.group("pid"));
     }
 
     private static String pauseLocation(Pause pause, String defaultFile) {
@@ -229,6 +229,9 @@ public final class GcPauseGate {
                     i == 0 ? "" : ",", p.gcId, p.line, p.duration);
             String source = p.source == null ? defaultFile : p.source;
             if (source != null) out.print(",\"file\":" + jsonString(source));
+            Matcher origin = HOST_AND_PID.matcher(p.text);
+            if (origin.find() && origin.group("uptime") != null)
+                out.print(",\"uptime\":" + jsonString(origin.group("uptime")));
             out.print("}");
         }
         out.print("]");

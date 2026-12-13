@@ -168,9 +168,11 @@ python examples/rotated_demo.py --compare-baseline --gzip-baseline --require-con
 
 帶毫秒運行時間的真實日誌也可重現 gzip 基準的重疊去重：
 
-    python examples/rotated_demo.py --copy-baseline-overlap --gzip-baseline --require-consistent-jvm --with-uptimemillis --max-p95-increase-ms 0
+    python examples/rotated_demo.py --copy-baseline-overlap --gzip-baseline --require-consistent-jvm --with-uptimemillis --baseline-slowest 1 --max-p95-increase-ms 0
 
 基準應恰好略過一筆，與合併日誌的停頓筆數、p95 相同。
 
+若日誌帶有運行時間、主機名及 PID，`--slowest` 與 `--baseline-slowest` 的 JSON 會保留 `uptime` 原文（如 `1.020s` 或 `120ms`）。它是停頓發生時的 JVM 運行時間，不是停頓耗時。即使 GC 編號及耗時相同，只要運行時間不同，整行就不同，兩筆都會保留。
+
 ## 下一個可驗證的改進
-在不同片段中保留相同 GC 編號、不同運行時間的停頓，驗證工具不會誤去重。
+讓文字版最慢停頓清單也能顯示運行時間，並驗證舊格式日誌的文字輸出不變。
