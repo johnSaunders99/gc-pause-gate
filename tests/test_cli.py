@@ -540,6 +540,12 @@ class GateCLI(unittest.TestCase):
             self.assertEqual([(p["gc_id"], p["uptime"], p["file"], p["line"]) for p in data["slowest"]],
                              [("7", "120ms", str(first), 1), ("7", "140ms", str(second), 2)])
 
+    def test_slowest_text_uptime(self):
+        for prefix, suffix in (("[120ms][worker-a][44]", " | uptime 120ms"), ("", "")):
+            run = self.run_gate("-", "--slowest", "1", data=f"{prefix}[info][gc] GC(7) Pause Remark 3.0ms\n")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("slowest | GC(7) | line 1 | 3.0 ms" + suffix, run.stdout.splitlines())
+
     def test_slowest_preserves_uptime_units_without_mistaking_a_hostname_for_a_clock(self):
         for prefix, expected in (("[1.020s][worker-a]", "1.020s"), ("[120ms]", None)):
             with self.subTest(prefix=prefix):

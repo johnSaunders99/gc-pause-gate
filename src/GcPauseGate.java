@@ -237,11 +237,16 @@ public final class GcPauseGate {
         out.print("]");
     }
 
+    private static String uptimeSuffix(Pause pause) {
+        Matcher origin = HOST_AND_PID.matcher(pause.text);
+        return origin.find() && origin.group("uptime") != null ? " | uptime " + origin.group("uptime") : "";
+    }
+
     private static void writeSlowestText(PrintStream out, List<Pause> pauses, String label, String defaultFile) {
         for (Pause p : pauses) {
             String source = p.source == null ? defaultFile : p.source;
             out.printf("%s | GC(%s) | line %d | %s ms%s%n", label, p.gcId, p.line, p.duration,
-                    source == null ? "" : " | file " + source);
+                    (source == null ? "" : " | file " + source) + uptimeSuffix(p));
         }
     }
 
