@@ -546,6 +546,14 @@ class GateCLI(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn("slowest | GC(7) | line 1 | 3.0 ms" + suffix, run.stdout.splitlines())
 
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / "baseline.gc"
+            baseline.write_text("[120ms][worker-a][44][info][gc] GC(7) Pause Remark 3.0ms\n", encoding="utf-8")
+            run = self.run_gate(str(baseline), "--baseline", str(baseline), "--baseline-slowest", "1")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn(f"baseline slowest | GC(7) | line 1 | 3.0 ms | file {baseline} | uptime 120ms",
+                          run.stdout.splitlines())
+
     def test_slowest_preserves_uptime_units_without_mistaking_a_hostname_for_a_clock(self):
         for prefix, expected in (("[1.020s][worker-a]", "1.020s"), ("[120ms]", None)):
             with self.subTest(prefix=prefix):
