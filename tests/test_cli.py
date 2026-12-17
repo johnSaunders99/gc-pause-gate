@@ -566,6 +566,16 @@ class GateCLI(unittest.TestCase):
                 else:
                     self.assertEqual(pause["uptime"], expected)
 
+    def test_gzip_uptime_overlap_text_reports_real_baseline_source(self):
+        result = subprocess.run(
+            [sys.executable, "examples/rotated_demo.py", "--copy-baseline-overlap", "--gzip-baseline",
+             "--require-consistent-jvm", "--with-uptimemillis", "--baseline-slowest", "1", "--text"],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        line, = [row for row in result.stdout.splitlines() if row.startswith("baseline slowest |")]
+        self.assertRegex(line, r" \| line [1-9]\d* \| .* \| file .*\.gz \| uptime \d+ms$")
+
     def test_gzip_uptime_overlap_preserves_p95_in_real_rotated_demo(self):
         result = subprocess.run(
             [sys.executable, "examples/rotated_demo.py", "--copy-baseline-overlap", "--gzip-baseline",

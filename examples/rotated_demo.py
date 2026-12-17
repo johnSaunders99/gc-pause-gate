@@ -23,6 +23,7 @@ origin.add_argument("--require-consistent-jvm", action="store_true", help="log a
 clock = parser.add_mutually_exclusive_group()
 clock.add_argument("--with-uptime", action="store_true", help="include uptime with the JVM origin decorators")
 clock.add_argument("--with-uptimemillis", action="store_true", help="include millisecond uptime with the JVM origin decorators")
+parser.add_argument("--text", action="store_true", help="show the gate text report instead of JSON")
 options = parser.parse_args()
 if (options.with_uptime or options.with_uptimemillis) and not options.require_consistent_jvm:
     parser.error("uptime options require --require-consistent-jvm")
@@ -91,4 +92,4 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
         args.append("--require-consistent-pid")
     if options.require_consistent_jvm:
         args.append("--require-consistent-jvm")
-    raise SystemExit(subprocess.run([*args, "--slowest", "1", "--min-pauses", "12", "--p95-ms", "1000", "--json"]).returncode)
+    raise SystemExit(subprocess.run([*args, "--slowest", "1", "--min-pauses", "12", "--p95-ms", "1000", *([] if options.text else ["--json"])]).returncode)
