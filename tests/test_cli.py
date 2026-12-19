@@ -554,6 +554,21 @@ class GateCLI(unittest.TestCase):
             self.assertIn(f"baseline slowest | GC(7) | line 1 | 3.0 ms | file {baseline} | uptime 120ms",
                           run.stdout.splitlines())
 
+    def test_slowest_text_and_json_agree_on_baseline_location(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "baseline.gc"
+            file.write_text("[100ms][host-a][44][info][gc] GC(1) Pause Remark 1.0ms\n"
+                            "[120ms][host-a][44][info][gc] GC(2) Pause Remark 3.0ms\n", encoding="utf-8")
+            args = (str(file), "--baseline", str(file), "--baseline-slowest", "1")
+            raw = self.run_gate(*args, "--json")
+            text = self.run_gate(*args)
+            self.assertEqual((raw.returncode, text.returncode), (0, 0))
+            pause, = json.loads(raw.stdout)["baseline"]["slowest"]
+            self.assertEqual((pause["gc_id"], pause["line"], pause["file"], pause["uptime"]),
+                             ("2", 2, str(file), "120ms"))
+            self.assertIn(f"baseline slowest | GC({pause['gc_id']}) | line {pause['line']} | 3.0 ms | file {pause['file']} | uptime {pause['uptime']}",
+                          text.stdout.splitlines())
+
     def test_slowest_preserves_uptime_units_without_mistaking_a_hostname_for_a_clock(self):
         for prefix, expected in (("[1.020s][worker-a]", "1.020s"), ("[120ms]", None)):
             with self.subTest(prefix=prefix):
